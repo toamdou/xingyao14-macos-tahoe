@@ -19,8 +19,8 @@
 
 | 模块 | 现役核心组件 / 版本 | 实机验收结果（无界 14 · macOS Tahoe `26.7.3`） |
 |---|---|---|
-| **自研原生 Metal 3 驱动 (`PhxNativeMetal` M0–M9E，零 Vulkan)** | `native-metal/` + 预编译已签名 `scripts/macos/build-out/native-metal/NVMTLDriver.bundle`（直出 AMD GFX11.0.3 PM4 + `air-to-nir` + 静态 Mesa ACO/NIR，**零 Vulkan / 零 RADV / 零 LLVM 链接**）+ `switch_metal_driver.sh` A/B 无损秒切 | **Geekbench 7.1.0 Metal `11/11` 全通 — `31,304` 分**（[在线成绩](https://browser.geekbench.com/v7/gpu/538940)，**反超原厂 RADV `24,780` 达 `+26.3%`**）；**全接管 `WindowServer`**（16/16 真实系统图标像素达标）；**Metal 3 高级特性全通**（M9A ICB / M9B Sparse 64 KiB PRT / M9C GPU Tessellation / M9D 原生 Mesh & Object Shaders / M9E RDNA 3 硬件光追 `bvh64_intersect_ray_amd`）；**Blender 4.5 EEVEE Next**、**CoreImage / Photo Booth `.cikernel`**（补齐 `air.stitching_info` / `bitCodeHash` / `MTLTextureUsageUnknown`，修复 Issue #1）、**ToDesk 远程硬解渲染**（对齐 Apple `_MTLCommandBuffer` 回调完成时序）与 **OpenGL-over-Metal** 全通 |
-| **原厂 RADV 兼容基线（随时秒切回退）** | `PhxBringup` **Build 70** + `PhxAccel` + `NVMTLDriver.new`（GFX 环内 VM flush + `PFP_SYNC_ME` + 无锁等待 + 按队列隔离 VMID 回收根治多客户端远程接入卡死、SPIR-V 全局屏障修复、上游 perf pack `PR #67/#68/#73/#74/#75 P2`：RADV 去弱绑定、LLVM `air.static_init` DCE、Compute PSO 缓存、IH v6.0 硬件 MSI、S0i3 醒后 GFXHUB/双队列 `RELEASE_MEM` 活检与多波次 Hang 自愈） | `2880×1800 @ 120Hz` 桌面 **`114.4 FPS`**；Geekbench 7.1.0 Metal `24,780`（[在线成绩](https://browser.geekbench.com/v7/gpu/532221)）；24 进程并发 VMID 抖动 + 全格式 VCN 编解码零卡死零 Fault；RADV 冷启 `dlopen` `210.5 ms → 2.13 ms`（快 99×）；硬件 MSI 命中 **`99.98%`**；系统设置「显示器」`1.27s` 秒进；4K HEIC 缩略图提速 `6–7.5×` |
+| **自研原生 Metal 3 驱动 (`PhxNativeMetal` M0–M10B，零 Vulkan)** | `native-metal/` + 预编译已签名 `scripts/macos/build-out/native-metal/NVMTLDriver.bundle`（`v36`，直出 AMD GFX11.0.3 PM4 + `air-to-nir` + 静态 Mesa ACO/NIR，**零 Vulkan / 零 RADV / 零 LLVM 链接**）+ `switch_metal_driver.sh` A/B 无损秒切 | **Geekbench 7.1.0 Metal `11/11` 全通 — `31,304` 分**（[在线成绩](https://browser.geekbench.com/v7/gpu/538940)，**反超原厂 RADV `24,780` 达 `+26.3%`**）；**全接管 `WindowServer`**（16/16 真实系统图标像素达标）；**M10A 统一内存**（`12 GiB` 动态工作集、零 CPU-VA `Private` BO/Slab、亚页零拷贝 `NoCopy`、真 `MTLPurgeableState` 压力回收）+ **M10B 全管线 `.phxaco` / 真 `PhxMTLBinaryArchive` + MetalRT 动态相交回调与 32 位 `extended_limits` 掩码**；**Blender 4.5.18 LTS Cycles MetalRT（RDNA 3 硬件光追，`MAE=0.00/255, PSNR=82.87 dB`，512×512 32spp 热启 `4.56s` / 硬件光追仅 `1.09s`）& SW-BVH & EEVEE Next**、**CoreImage / Photo Booth `.cikernel`**（修复 Issue #1）、**ToDesk 远程硬解渲染**与 **OpenGL-over-Metal** 全通 |
+| **内核与 RADV 兼容基线（随时秒切回退）** | `PhxBringup` **Build 74** + `PhxAccel` + `NVMTLDriver.new`（GFX GL2 stale-IB 修复 `phx_gfx_acquire=3` + `qUsed` 精确按队列隔离 + 缓存式 GFXOFF 安全 `gcFaultStat` + `phxcppcd` 零唤醒 Hang 黑匣子记录 + 无锁等待 + 活跃渲染 GFXOFF 保活、SPIR-V 全局屏障修复、上游 perf pack `PR #67/#68/#73/#74/#75 P2`：RADV 去弱绑定、LLVM `air.static_init` DCE、Compute PSO 缓存、IH v6.0 硬件 MSI、S0i3 醒后 GFXHUB/双队列 `RELEASE_MEM` 活检与多波次 Hang 自愈） | `2880×1800 @ 120Hz` 桌面 **`114.4 FPS`**；Geekbench 7.1.0 Metal `24,780`（[在线成绩](https://browser.geekbench.com/v7/gpu/532221)）；24 进程并发 VMID 抖动 + 全格式 VCN 编解码零卡死零 Fault；RADV 冷启 `dlopen` `210.5 ms → 2.13 ms`（快 99×）；硬件 MSI 命中 **`99.98%`**；系统设置「显示器」`1.27s` 秒进；4K HEIC 缩略图提速 `6–7.5×` |
 | **四屏 4K@60Hz HiDPI 与硬件零拷贝送显** | `PhxAccel.kext`（4 头 `DCN_VM_CONTEXT15` 硬件零拷贝 + 离主线程 VSYNC 锁存异步翻页 + `DSCL0` 硬件缩放 HiDPI + `120/60Hz` 切换 + `brightness-probe` 1:1 亮度滑块同步 + 熄屏/亮屏零闪屏）+ `dmubboot` / `ddcbb` / `local.hdmid` | 内屏 `2880×1800@120Hz` + HDMI 2.0 + 双 USB-C DP 全通 **4K@60Hz Retina HiDPI**；零拷贝翻页耗时 **`1–6 µs/帧`**（对比 CPU SSE `766 µs` 快 **128–766×**），`zc_faults=0`；背光滑块 1:1 满亮度同步（`0xc000fa00`）；自动熄屏/亮屏与 `l10r` 切换零黑屏闪烁、零拖影 |
 | **VCN 4.0.2 全格式硬编解码（含完整固件/拉起脚本与系统级 AV1）** | `hardware-profile/linux-firmware-wujie14/vcn_4_0_2.bin` + `scripts/macos/runtime/vcnup/` + **`scripts/macos/install_vcn.sh`** 一键部署 + `PhxVADriver.bundle` / `AMDRadeonVADriver2.bundle` / `PhxAV1VideoDecoder.bundle` + `PhxAV1Decoder.appex` + `phx_av1` CLI | **一键补齐固件、拉起守护 `local.vcnboot` 与三套 VideoToolbox 插件**；**H.264** 1080p/4K 硬编硬解（含自定义 4×4/8×8 缩放矩阵 `.MOV` **120/120 帧比特级无损**）；**HEVC 8-bit & 10-bit P010** 硬编硬解（1080p `90–103 fps` / 4K `52.5 fps`）；**VP9 8-bit & 10-bit** MD5 精确（`309 / 227 fps`）；**AV1 8-bit & 10-bit** 官方 AOM **59/59 帧 MD5 精确** + **Safari / Chrome / QuickTime / AVFoundation 原生 `'av01'` 硬解** |
 | **真硬件 S0i3 深度睡眠（单屏 & 三屏）** | `PhxS0ix.kext` **v21.5.0** + `SSDT-DEEPIDLE.aml` + `PhxBringup` **Build 70** + `local.phxs0ixd` + `edp-on.sh`（唤醒健康快照） | 纯电池合盖 **`0.34–0.42 W`**（真硬件 S0i3 占比 **`99.945%`**）；三屏真 S0i3 连续 **`141.84 s`**（`WakeTime 0.54–0.74 s`）；醒后无条件 `RELEASE_MEM` 队列活检 + GFXHUB TLB/CP_DEBUG 恢复防停帧；纯黑幕布单次揭幕零闪屏；纯 ACPI `PM1_EN` 拦截后台 RTC DarkWake（不碰 HPET IRQ 8）；根治插电 `0xAC` 硬锁死；醒后约 `8 s` 单信道自动重连 Wi-Fi |
@@ -46,9 +46,9 @@
 
 ## 四大核心工程突破详解
 
-### 1. 自研原生 Metal 3 驱动 `PhxNativeMetal`（M0–M9E，零 Vulkan，GB7 `31,304` 分）与 512 MiB UMA 底座
-- **独立零 Vulkan/RADV/LLVM 驱动栈**（[native-metal/](native-metal/)，预编译已签名产物见 [scripts/macos/build-out/native-metal/NVMTLDriver.bundle](scripts/macos/build-out/native-metal/NVMTLDriver.bundle)）：基于 `air-to-nir` + 静态链接 Mesa NIR/ACO/Addrlib 直接为 Radeon 780M（GFX11.0.3）生成硬件 ISA 与 PM4 命令包，**彻底摆脱 Vulkan Loader、Mesa RADV、SPIR-V 翻译层与 `libLLVM.dylib`**。实测 Geekbench 7.1.0 Metal **`31,304` 分**（反超原厂 RADV `+26.3%`），完整覆盖 `WindowServer` 系统桌面与图标、剪映、Photoshop、**Blender 4.5 EEVEE Next**、**CoreImage / Photo Booth `.cikernel`**（Issue #1：`air.stitching_info` + `bitCodeHash` + `MTLTextureUsageUnknown`）、**ToDesk 远程硬解渲染**（对齐 Apple `_MTLCommandBuffer` 回调时序）、**OpenGL-over-Metal**（百度网盘 / Electron），并打通 **Metal 3 全部高级特性（M9A ICB / M9B 64 KiB PRT Sparse Textures / M9C GPU Tessellation / M9D 原生 Mesh & Object Shaders / M9E RDNA 3 硬件光追 `bvh64_intersect_ray_amd`）**，内置预编译 `MTLB` 内核零 `metalfe` 磁盘写，完美兼容强 Seatbelt 沙盒。
-- **512 MiB UMA 适配与非连续 4K GPUVM 页表池**（[PhxBringup_wujie14.cpp](scripts/macmini/PhxBringup_wujie14.cpp) Build 70）：将 PSP / TMR / SMU 遥测表全部避让至 `2880×1800` GOP 帧缓冲之外；移除 64 KiB 连续物理内存限制，扩展至 4,096 张非连续 4K 页表（约 `8 GiB` VA）并支持空页表自动回收（`kVisTotal=2048 MiB`、`kGttCap=4096 MiB`）；GFX 队列 `gq[1]` 完整实现 Linux 级环内 VM 刷新（`pipeline_sync` + `WRITE_DATA(PFP|WR_CONFIRM)` + `WAIT_REG_MEM(PFP, ENG0)` + `PACKET3_PFP_SYNC_ME` + `ACQUIRE_MEM`，`debug.phx_gfx_ringflush=7`），提交与 VMID 回收改为释放 `gpuLock` 后按队列独立等待（`HwVmid::lastSeq[3]`），彻底消除 15+ 客户端并发 / ToDesk 远程接入时的 GFX 队列锁死与 `WindowServer` 40 秒 watchdog 雪崩；同时包含 OSSSYS IH v6.0 硬件 PCI MSI 围栏中断（`99.98%` 命中）+ 内核 IH 溢出自愈 + 循环脉冲 `SQ_CMD` 多波次 GPU Hang 软恢复 + 只读宿主页 `kIODirectionOut` 零拷贝（`kPteSysRoFlags`）+ S0i3 醒后 `gcS0i3RestoreIfReset()` GFXHUB 恢复与双队列 `RELEASE_MEM` 活检（`debug.phx_wake_fence_ok`）。
+### 1. 自研原生 Metal 3 驱动 `PhxNativeMetal`（M0–M10B，零 Vulkan，GB7 `31,304` 分，Blender Cycles MetalRT 全通）与 512 MiB UMA 底座
+- **独立零 Vulkan/RADV/LLVM 驱动栈**（[native-metal/](native-metal/)，预编译已签名产物见 [scripts/macos/build-out/native-metal/NVMTLDriver.bundle](scripts/macos/build-out/native-metal/NVMTLDriver.bundle)）：基于 `air-to-nir` + 静态链接 Mesa NIR/ACO/Addrlib 直接为 Radeon 780M（GFX11.0.3）生成硬件 ISA 与 PM4 命令包，**彻底摆脱 Vulkan Loader、Mesa RADV、SPIR-V 翻译层与 `libLLVM.dylib`**。实测 Geekbench 7.1.0 Metal **`31,304` 分**（反超原厂 RADV `+26.3%`），完整覆盖 `WindowServer` 系统桌面与图标、剪映、Photoshop、**Blender 4.5.18 LTS Cycles MetalRT（RDNA 3 硬件光追 + 动态 `[[intersection]]` 回调 + 32 位 `extended_limits` 掩码 + 真 `PhxMTLBinaryArchive`，`MAE=0.00/255, PSNR=82.87 dB`，512×512 32spp 热启 `4.56s` / 硬件光追仅 `1.09s`）& SW-BVH & EEVEE Next**、**CoreImage / Photo Booth `.cikernel`**（Issue #1）、**ToDesk 远程硬解渲染**、**OpenGL-over-Metal**（百度网盘 / Electron），并完整实现 **M9A–M9E（ICB / Sparse / Tessellation / Mesh & Object / HW RT）**、**M10A 统一内存**（12 GiB 工作集、零 CPU-VA Private BO、亚页零拷贝 `NoCopy`、真 `MTLPurgeableState`）与 **M10B 全管线持久缓存 / `MTLBinaryArchive`**。
+- **512 MiB UMA 适配与非连续 4K GPUVM 页表池**（[PhxBringup_wujie14.cpp](scripts/macmini/PhxBringup_wujie14.cpp) **Build 74**）：将 PSP / TMR / SMU 遥测表全部避让至 `2880×1800` GOP 帧缓冲之外；移除 64 KiB 连续物理内存限制，扩展至 4,096 张非连续 4K 页表（约 `8 GiB` VA）并支持空页表自动回收；集成 Build 73/74 关键加固：GFX GL2 stale-IB 修复（`debug.phx_gfx_acquire=3`, `debug.phx_gfx_ringflush=0`）、精确按提交位图 `qUsed |= qbit` 队列隔离、GFXOFF 安全缓存式 `gcFaultStat()`、活跃渲染期间 GFXOFF 保活、无锁 MSI 围栏等待与 `phxcppcd.sh` 零唤醒 Hang 黑匣子记录（`/Users/Shared/gpu/hang-flight-recorder.log`）；同时包含 OSSSYS IH v6.0 硬件 PCI MSI（`99.98%` 命中）+ 内核 IH 溢出自愈 + 循环脉冲 `SQ_CMD` 多波次 Hang 软恢复 + 只读宿主页 `kIODirectionOut` 零拷贝 + S0i3 醒后 `gcS0i3RestoreIfReset()` 与双队列 `RELEASE_MEM` 活检。
 - **SPIR-V 无 LDS 全局内存屏障修复**（[nvmtl_vk_wujie14.c](scripts/macmini/nvmtl_vk_wujie14.c)）：定位到 `libnvmtl_translate.dylib` 对包装函数调用的 `@air.wg.barrier(i32 %0, i32 1)`（如 Geekbench 7 ORB 的 `sort_keypoints`、`face_descriptors`、`find_min_and_max`）一律降级为仅同步 LDS 的 `OpControlBarrier(..., 0x108)`，导致 RADV/ACO 在 RDNA3 上漏发 `s_waitcnt_vscnt(0)` / `vmcnt(0)` 而产生跨 wave 数据竞态。新增 `nvmtl_spirv_fix_wg_dev_barrier()` 仅为「无 `Workgroup` (LDS) 变量 + 含可写 SSBO」的计算着色器分配全新 SPIR-V ID 补齐 `UniformMemory (0x40)`（对含 LDS 的 GEMM/卷积着色器零触碰零开销），直接把 Geekbench 7.1.0 Metal 从 `10/11 (8,663)` 拉升至 **`11/11 (24,780)`**。
 - **进程内 Compute PSO 复用、上游性能包与多平面视频宿主页 DMA**（[NVMTLDevice_wujie14.m](scripts/macmini/NVMTLDevice_wujie14.m)、[NVMTLLibraryLoad_wujie14.m](scripts/macmini/NVMTLLibraryLoad_wujie14.m)、[NVMTLObjects_wujie14.m](scripts/macmini/NVMTLObjects_wujie14.m)、[strip_radv_flat_binds.py](scripts/macos/strip_radv_flat_binds.py)）：新增有界 Compute PSO 缓存（`countLimit=96`）、SHA-256 二进制函数常量备忘、设备共享 `VkPipelineCache`、NV12/P010 多平面 `IOSurface` 按平面页导入与只读 `CoreAnimation` 宿主页 `mach_vm_read_overwrite` 防护；并合入上游 `luuumi-dev/nullarc` 性能包（`PR #67/#68/#73/#74/#75 P2`）：纯 Python 剥离 `libvulkan_radeon.dylib` 内 `6,601` 条 `flat-namespace` 弱绑定（`bind_size 292,776 → 712 B`，冷启 `dlopen` **`210.5 ms → 2.13 ms`，快 99×**）、进程内 `libLLVM.dylib` 对 `air.static_init` 函数常量预特化并 DCE（熔断开关 `NVMTL_NO_FC_DCE=1`）、修复不可变 `__NSCFString` 上 `nvmtl_air_state` / `visible-link` 缓存失效、集显 UMA 默认关闭 `res2` LRU 迁移抖动并将 VRAM headroom 归零、以及异步命令缓冲内 `IOSurface` 宿主页上传（`nvmtl_vk_cmd_image_host_upload()`）。将 4K HEIC 缩略图提速 `6–7.5×`，系统设置「显示器」进页从 `~14–30s` 降至 **`1.27s`**。
 
@@ -78,7 +78,7 @@
 ├── README.md                          # 中文主说明（本文件）
 ├── README_EN.md                       # 英文完整说明
 ├── LICENSE / NOTICE / LICENSES/       # 多协议声明（MIT/GPL-2.0、BSD-2-Clause-Patent、PolyForm-NC 1.0、AMD 固件许可）
-├── native-metal/                      # 自研零 Vulkan/RADV/LLVM AMD GFX11.0.3 原生 Metal 3 驱动源码（M0–M9E）
+├── native-metal/                      # 自研零 Vulkan/RADV/LLVM AMD GFX11.0.3 原生 Metal 3 驱动源码（M0–M10B）
 ├── apps/
 │   ├── WujieBar/                      # 原生菜单栏控制中心源码与已签名 .app（含一键健康自检修复桥）
 │   └── PhxMediaExtensions/            # 沙盒 MEVideoDecoder 宿主与 PhxAV1Decoder.appex
@@ -88,7 +88,7 @@
 │   └── linux-firmware-wujie14/        # Radeon 780M + VCN 4.0.2 (`vcn_4_0_2.bin`) 官方微码 + SHA256SUMS
 └── scripts/
     ├── macmini/                       # 纯 macOS 核心内核/用户态驱动源码
-    │   ├── PhxBringup_wujie14.cpp     # PhxBringup Build 69
+    │   ├── PhxBringup_wujie14.cpp     # PhxBringup Build 74
     │   ├── phxfb_wujie14.cpp          # PhxAccel 4 头零拷贝、HiDPI、异步翻页与零闪屏
     │   ├── phxagdc_wujie14.cpp        # PhxAGDC 4 头显示放行
     │   ├── nvrm_accel_wujie14.cpp     # NMXAccel + debug.phx_hevc_boardid + debug.phx_av1_cap
@@ -126,36 +126,74 @@
 
 ---
 
+## 与 HEAD 配套的已签名产物版本对照表（免自编直装）
+
+> 本仓库 `scripts/macos/build-out/` 与 `apps/` 内已包含与当前 `HEAD` 严格配套的已签名二进制产物（全部 `x86_64`, `minos 15.0`, `codesign --verify --strict` 通过），供用户与 AI 助手直接按路径核验部署：
+
+| 组件 | 版本 | 仓库精确路径 | 校验 UUID（前 8 位） | 安装目标 |
+|---|---|---|---|---|
+| **PhxBringup.kext** | **Build 74** | `scripts/macos/build-out/phxs0ix/PhxBringup.kext` | `9FD7FD21` | `EFI/OC/Kexts/PhxBringup.kext` |
+| **PhxAccel.kext** | **Zero-Copy + AV1 + BLON** | `scripts/macos/build-out/ext-display/PhxAccel.kext` | `60C0AB41` | `/Library/Extensions/PhxAccel.kext`（经 `kinst.sh` 重建 AuxKC） |
+| **PhxS0ix.kext** | **v21.5.0** | `scripts/macos/build-out/phxs0ix/PhxS0ix.kext` | `6EF7C702` | `EFI/OC/Kexts/PhxS0ix.kext` |
+| **PhxCPPC.kext** | **1.0.3** | `scripts/macos/build-out/phxcppc/PhxCPPC.kext`（同步于 `custom-efi/Kexts/`） | `DC01E5A8` | `EFI/OC/Kexts/PhxCPPC.kext` |
+| **NVMTLDriver.bundle** | **`PhxNativeMetal` M10B `v36`（零 Vulkan）** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `44FBB1D7` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/`（经 `switch_metal_driver.sh --upgrade-ws` 切换） |
+| **VCN 4.0.2 三件套** | **H.264 / HEVC / VP9 / AV1** | `scripts/macos/build-out/phxva/{PhxVADriver,AMDRadeonVADriver2,PhxAV1VideoDecoder}.bundle` | 见 `install_vcn.sh` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/`（经 `install_vcn.sh`） |
+| **WujieBar.app + `phxcppcd.sh`** | **90s 保护期 + 60s 电池开机加速 + 零唤醒黑匣子** | `apps/WujieBar/WujieBar.app` + `scripts/macos/phxcppcd.sh` | `48096E1B` | `/Applications/WujieBar.app` + `/Users/Shared/gpu/phxcppcd.sh`（经 `install_wujiebar.sh`） |
+
+---
+
+## 给 AI 助手与跨批次用户的安装红线（必读！避开 99% 翻车）
+
+> 🤖 **如果你正把本仓库交给 AI（Claude / Cursor / Codex / Antigravity 等）协助装机，请务必让 AI 严格遵守以下 4 条硬边界**：
+
+1. **启用原生 Metal 重启/M2 武装时，严禁停留在裸 `--native` 模式！**
+   - `switch_metal_driver.sh --native` **仅限不重启热试水**（它会切软链但刻意删除 `/Users/Shared/gpu/phx-native-windowserver` 门禁文件）。
+   - 一旦在裸 `--native` 下**重启或武装 M2 重拉 `WindowServer`**，`PhxNVMTLAlias.mm` 会向 `WindowServer` 返回 `nil`，导致 `CoreDisplay_CreateDisplayForCGXDisplayDevice` 必触发 `SIGABRT` 连崩 3 次退回 GOP 白屏。
+   - **正确做法**：始终使用 **`sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws`**（或在 `--native` 后立刻补跑 `--native-windowserver` 生成 `/Users/Shared/gpu/phx-native-windowserver`），然后再武装 M2 / 重启。
+2. **区分无界 14 两大 BIOS 批次：AMI（`SBRG / EC0`）vs Insyde（`LPC0 / H_EC`）**
+   - 本机为 **AMI BIOS**，DSDT 路径为 `_SB.PCI0.SBRG`、EC 为 `EC0`（含 `ECS3` 方法）、CPU 定义在 BIOS `SSDT2` 的 `_SB.PLTF.C000..C00F`。
+   - **所有机型均禁用 `SSDT-CPUR.aml`**（`config.sanitized.plist` 已置 `Enabled=false`，不要自行编译 Dortania B550/A520 版 `SSDT-CPUR`，在 `LPC0` 机型上会卡 PCI）。
+   - 若你的机器是 **Insyde BIOS（`LPC0 / H_EC`）**：
+     - **不要照搬**本仓库面向 `SBRG` 的 `SSDT-EC-USBX.aml` / `SSDT-HPET-PS2K.aml` / `SSDT-ADP1.aml` / `SSDT-ALIB.aml`，应基于自己 dump 的 DSDT 适配 `LPC0` 路径（并避开 DSDT 已有定义）；
+     - **S0i3 避坑**：Insyde 上必须保持 `debug.phxs0ix_ec_mods=0` 与 `debug.phxs0ix_lps0=0`（这两项是 AMI `EC0` 专属，Insyde 不依赖 EC 握手进 S0i3）。若 S0i3 `blockers` 卡在 `USB3_1`（对应 `GP17` 下 `XHC1`），**不要开 `d3hot` 的 `GP17(0x20)+VGA(0x10/0x80)`**，请优先测试 **`debug.phxs0ix_d3hot=320`**（`0x40+0x100`，将未休眠的非显卡 D0 端点置入 D3hot）并核对 `USBPorts.kext` 内置蓝牙/摄像头端口类型（`UsbConnector=255`）。
+3. **开机前 90 秒保护期禁止提前重启**
+   - 每次正常开机后 `/var/db/phxboot.pending` 会保留约 90 秒（`phxboot` 金丝雀防卡死看门狗），期间 `phxcppcd` 暂不武装 S0i3；**务必等 `/var/db/phxboot.pending` 自动消失后再执行重启或睡眠测试**，否则下次开机会误触发 `phxboot` 安全回退 GOP。
+4. **分区与系统卷红线**
+   - 所有命令请先 `cd <repo-root>` 后执行；安装脚本默认假设 OpenCore 驻留独立 ESP，**操作 EFI 前先备份 `config.plist`**；严禁修改 macOS 密封系统卷（SSV）；`amfi=0x80` 下严禁在系统设置触碰 FileVault；macOS OTA 升级前务必移除全部 `-btleadv*` 启动参数。
+
+---
+
 ## 常用部署命令
 
-（适用于已按上游 `nullarc` 点亮 macOS Tahoe 的无界 14 环境，所有脚本均内置预检、自动备份与 `--rollback` / `rollback_*.sh` 一键回滚）
+（适用于已按上游 `nullarc` 点亮 macOS Tahoe 的无界 14 环境，请先 `cd <本仓库根目录>`，所有脚本均内置预检、自动备份与 `--rollback` / `rollback_*.sh` 一键回滚）
 
 ```bash
-# 1) 部署 4 个核心内核驱动（PhxBringup B69 / PhxAccel / PhxS0ix v21.5.0 / PhxCPPC 1.0.3）
+# 1) 部署核心内核驱动（PhxBringup Build 74 / PhxAccel / PhxS0ix v21.5.0 / PhxCPPC 1.0.3）
 sudo bash scripts/macos/install_kernel_hardening_b68_v21_4.sh
 sudo bash scripts/macos/install_phxs0ix_v21_5.sh              # 升级 PhxS0ix v21.5.0 + idle-cstate=auto
-sudo bash scripts/macos/install_s0i3_wake_backlight_fix.sh    # 升级 PhxBringup + PhxAccel 亮度滑块修复 + 唤醒健康快照
-sudo bash scripts/macos/install_phxbringup_b70.sh             # 升级 PhxBringup Build 70（GFX 环内 VM flush + 无锁等待防远程/多客户端卡死）
+sudo bash scripts/macos/install_s0i3_wake_backlight_fix.sh    # 升级 PhxAccel 亮度滑块修复 + 唤醒健康快照
+sudo bash scripts/macos/install_phxbringup_b73.sh             # 部署当前 build-out 最新 PhxBringup Build 74（GFX GL2 stale-IB + qUsed 队列隔离）
 
 # 2) 一键部署 VCN 4.0.2 全套硬解/硬编（含 vcn_4_0_2.bin、runtime/vcnup、三套 VideoToolbox 插件与开机自启，零 SSV 改动）
 sudo bash scripts/macos/install_vcn.sh                # 一键安装 H.264 / HEVC 8&10b / VP9 / AV1 硬解 + local.vcnboot
 sudo bash scripts/macos/install_av1_phxaccel.sh       # 确认 PhxAccel debug.phx_av1_cap + phxcppcd 已开启（需重启一次）
 
-# 3) 启用自研原生 Metal 3 驱动 PhxNativeMetal（零 Vulkan / GB7 31,304，随时可一键秒切回原厂 RADV）
-sudo bash scripts/macos/switch_metal_driver.sh --install       # 校验并部署预编译签名 PhxNativeMetal（不动原厂 RADV）
-sudo bash scripts/macos/switch_metal_driver.sh --native        # 安全试水（仅 App 生效，WindowServer 保持原厂）
-sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws    # 全系统启用（含 WindowServer 接管，重启后全局统一）
+# 3) 启用自研原生 Metal 3 驱动 PhxNativeMetal M10B v36（零 Vulkan / GB7 31,304 / Cycles MetalRT，随时可一键秒切回原厂 RADV）
+sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws    # 推荐！校验并全系统启用（含 WindowServer 接管标记，可安全重启/武装 M2）
 bash scripts/macos/verify_native_metal_release.sh --quick      # 一键 4 门禁快速体检
 # 如需随时回退原厂 RADV：sudo bash scripts/macos/switch_metal_driver.sh --radv
 
-# 4) （可选）若保留原厂 RADV 路径，可安装上游 GPU 性能包（PR #67/#68/#73/#74/#75 P2）
-sudo bash scripts/macos/install_upstream_perf_pack.sh
+# 4) 原生菜单栏控制中心 WujieBar.app + local.phxcppcd（含 60s 电池开机加速、90s 保护期识别与零唤醒 Hang 黑匣子）
+sudo bash scripts/macos/install_wujiebar.sh
 
-# 5) 修复 Tahoe AppleSystemInfo SIGBUS（系统设置 / 关于本机 / system_profiler 闪退，Acidanthera #2575，需重启）
+# 5) （可选）启动 Blender 4.5+ Cycles MetalRT 硬件光追（默认开启 MetalRT + 真 BinaryArchives，MAE=0.00/255）
+bash scripts/macos/launch_blender_cycles_metal.sh
+
+# 6) （可选）修复 Tahoe AppleSystemInfo SIGBUS（系统设置 / 关于本机 / system_profiler 闪退，Acidanthera #2575，需重启）
 sudo bash scripts/macos/fix_restrictevents_cpuname.sh
 
-# 6) 原生菜单栏控制中心 WujieBar.app + local.phxcppcd 守护进程（含一键健康修复）
-sudo bash scripts/macos/install_wujiebar.sh
+# 7) （可选，仅保留原厂 RADV 路径时需要）安装上游 GPU 性能包（PR #67/#68/#73/#74/#75 P2）
+sudo bash scripts/macos/install_upstream_perf_pack.sh
 ```
 
 ### 救砖与秒级熔断开关

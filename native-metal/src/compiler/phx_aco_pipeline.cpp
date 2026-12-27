@@ -64,7 +64,7 @@ static_assert(sizeof(nir_instr_type) == 1, "ENUM_PACKED mismatch with Mesa libni
 
 namespace {
 
-constexpr const char *kCompilerRev = "phx-aco-mesa-85fda3b3-gfx1103-v35";
+constexpr const char *kCompilerRev = "phx-aco-mesa-85fda3b3-gfx1103-v36";
 constexpr uint32_t kGfx11PrefetchDist    = 3u;    /* Mesa ac_gpu_info.c:1635 (GFX11) */
 constexpr uint32_t kBufSizeTableOff      = 256u;  /*  32 * 8 bytes */
 constexpr uint32_t kTexSrdTableOff       = 512u;  /* 128 * 32 bytes */
@@ -175,6 +175,7 @@ void encode_air_inline_sampler_srd(const NmAirInlineSamplerInfo &si, uint32_t sr
 constexpr uint32_t kCacheFlagAllowFp16    = (1u << 0);
 constexpr uint32_t kCacheFlagCaptureDisasm = (1u << 1);
 constexpr uint32_t kCacheFlagCaptureNir    = (1u << 2);
+constexpr uint32_t kCacheFlagIsObject      = (1u << 3);
 
 struct PhxCompilerImpl {
     std::string cache_dir;
@@ -1952,6 +1953,7 @@ static int compile_metallib_compute_impl(phx_compiler_t *c,
     if (eff_opts.allow_fp16)     cache_flags |= kCacheFlagAllowFp16;
     if (eff_opts.capture_disasm) cache_flags |= kCacheFlagCaptureDisasm;
     if (eff_opts.capture_nir)    cache_flags |= kCacheFlagCaptureNir;
+    if (want_stage == nm::air::AirStage::Object) cache_flags |= kCacheFlagIsObject;
 
     phx_cache_key_desc_t key_desc{};
     key_desc.compiler_rev     = kCompilerRev;
@@ -1973,18 +1975,61 @@ static int compile_metallib_compute_impl(phx_compiler_t *c,
         return rc;
     }
 
-    const bool use_disk_cache = (impl->has_cache && !eff_opts.bypass_cache &&
-                                 want_stage == nm::air::AirStage::Compute);
+    const bool stage_cacheable = (want_stage == nm::air::AirStage::Compute ||
+                                  want_stage == nm::air::AirStage::Object);
+    auto record_into_archive = [&](const phx_compiled_shader_t *sh) {
+        if (!eff_opts.archive_store || !stage_cacheable) return;
+        uint8_t *blob = nullptr;
+        size_t blob_len = 0u;
+        if (phx_shader_cache_serialize_compute(PHX_COMPILER_CHIP_GFX1103,
+                                               cache_flags, sh,
+                                               &blob, &blob_len) == 0 &&
+            blob && blob_len > 0u) {
+            eff_opts.archive_store(eff_opts.archive_store_ctx, key_hex, blob, blob_len);
+        }
+        free(blob);
+    };
+
+    /* 2a. Lock-free parallel MTLBinaryArchive lookup (before Mesa compiler mutex). */
+    if (stage_cacheable && eff_opts.archive_lookup) {
+        uint8_t *blob = nullptr;
+        size_t blob_len = 0u;
+        if (eff_opts.archive_lookup(eff_opts.archive_lookup_ctx, key_hex, &blob, &blob_len) &&
+            blob && blob_len > 0u) {
+            const int drc = phx_shader_cache_deserialize_compute(blob, blob_len,
+                                                                 PHX_COMPILER_CHIP_GFX1103, out);
+            free(blob);
+            if (drc == 0) {
+                record_into_archive(out);
+                return 0; /* BinaryArchive hit! */
+            }
+            phx_compiled_shader_free(out);
+        } else {
+            free(blob);
+        }
+    }
+    if (eff_opts.fail_on_archive_miss) {
+        set_err(out, "shader '%s' not found in binary archives", func_name);
+        return ENOENT;
+    }
+
+    /* 2b. Lock-free parallel .phxaco disk cache lookup (Compute + Object). */
+    const bool use_disk_cache = (impl->has_cache && !eff_opts.bypass_cache && stage_cacheable);
     if (use_disk_cache) {
         rc = phx_shader_cache_load(impl->cache_dir.c_str(), key_hex,
                                    PHX_COMPILER_CHIP_GFX1103, out);
         if (rc == 0) {
+            record_into_archive(out);
             return 0; /* Cache hit! */
         }
+        phx_compiled_shader_free(out);
         /* ENOENT or corrupt entry falls through to fresh compile + overwrite. */
     }
 
-    /* 3. Decode AIR bitcode & extract metadata. */
+    /* 3. Acquire Mesa/ACO compiler lock ONLY on cache miss. */
+    MesaCompilerLockGuard lock;
+
+    /* 3b. Decode AIR bitcode & extract metadata. */
     nm::air::AirModule mod;
     std::string bc_err;
     if (!nm::air::parse_air_bitcode(mfn->bitcode_ptr, mfn->bitcode_size, mod, bc_err)) {
@@ -2723,12 +2768,12 @@ static int compile_metallib_compute_impl(phx_compiler_t *c,
     out->is_object           = (want_stage == nm::air::AirStage::Object);
     out->payload_size        = built.meta.payload_size ? built.meta.payload_size : entry->payload_size;
 
-    /* 15. Store into atomic SHA-256 .phxaco disk cache (best-effort; v4 persists
-     * inline_sampler_srds alongside scratch_bytes_per_wave, uses_textures, uses_images). */
-    if (impl->has_cache && want_stage == nm::air::AirStage::Compute) {
+    /* 15. Store into atomic SHA-256 .phxaco disk cache (Compute + Object) & optional BinaryArchive. */
+    if (use_disk_cache) {
         (void)phx_shader_cache_store(impl->cache_dir.c_str(), key_hex,
                                      PHX_COMPILER_CHIP_GFX1103, cache_flags, out);
     }
+    record_into_archive(out);
 
     return 0;
 }
@@ -2744,7 +2789,6 @@ extern "C" int phx_compile_metallib_object(phx_compiler_t *c,
                                            phx_compiled_shader_t *out) {
     if (!out) return EINVAL;
     memset(out, 0, sizeof(*out));
-    MesaCompilerLockGuard lock;
     try {
         return compile_metallib_compute_impl(c, mtlb, mtlb_size, func_name, opts,
                                              extra_mtlbs, extra_mtlb_lens, num_extra_mtlbs, out,
@@ -2771,7 +2815,6 @@ extern "C" int phx_compile_metallib_compute_v2(phx_compiler_t *c,
                                                phx_compiled_shader_t *out) {
     if (!out) return EINVAL;
     memset(out, 0, sizeof(*out));
-    MesaCompilerLockGuard lock;
     try {
         return compile_metallib_compute_impl(c, mtlb, mtlb_size, func_name, opts,
                                              extra_mtlbs, extra_mtlb_lens, num_extra_mtlbs, out);

@@ -120,6 +120,7 @@ struct Telemetry {
     var s0i3Status: Int = 0
     var s0i3LastUs: Int = 0
     var s0ixSleeps: Int = 0
+    var bootCanaryPending: Bool = false
 
     // CPU CPPC (PhxCPPC)
     var cppcSupported: Int = 0
@@ -543,6 +544,8 @@ func evaluateHealth(_ t: Telemetry) -> HealthReport {
         items.append(HealthCheckItem(level: .warn, text: "🟡 零拷贝送显 (DCN)：内核未上报支持"))
     } else if t.zcFaults > 0 {
         items.append(HealthCheckItem(level: .error, text: "🔴 零拷贝送显 (DCN)：检测到 \(t.zcFaults) 次页表异常，已回退 SSE"))
+    } else if t.zcEnabled == 0 && t.bootCanaryPending {
+        items.append(HealthCheckItem(level: .ok, text: "🟢 零拷贝送显 (DCN)：开机初始化中（稍后自动开启）"))
     } else if t.zcEnabled == 0 {
         items.append(HealthCheckItem(level: .warn, text: "🟡 零拷贝送显 (DCN)：当前已关闭（可点一键修复重新开启）"))
     } else {
@@ -558,7 +561,9 @@ func evaluateHealth(_ t: Telemetry) -> HealthReport {
 
     // 5. Sleep (PhxS0ix)
     let curSleepMode = ControlBridge.read("sleep-mode") ?? "s0i3"
-    if t.s0ixReady == 0 {
+    if t.bootCanaryPending && (t.s0ixReady == 0 || (curSleepMode == "s0i3" && t.dcnS0i3Mask != 127)) {
+        items.append(HealthCheckItem(level: .ok, text: "🟢 深度睡眠 (S0i3)：开机 90s 保护期（稍后自动武装）"))
+    } else if t.s0ixReady == 0 {
         items.append(HealthCheckItem(level: .warn, text: "🟡 深度睡眠 (S0i3)：PhxS0ix 未就绪"))
     } else if curSleepMode == "s0i3" && t.dcnS0i3Mask != 127 {
         items.append(HealthCheckItem(level: .warn, text: "🟡 深度睡眠 (S0i3)：dcn_s0i3=\(t.dcnS0i3Mask)（应为 127）"))
@@ -677,6 +682,7 @@ func collectTelemetry(vcnMonitor: VcnMonitor, staleScanner: StaleDriverScanner, 
     t.s0i3Status = sysctlInt("debug.phxs0ix_s0i3_status") ?? 0
     t.s0i3LastUs = sysctlInt("debug.phxs0ix_s0i3_last_us") ?? 0
     t.s0ixSleeps = sysctlInt("debug.phxs0ix_sleeps") ?? 0
+    t.bootCanaryPending = fm.fileExists(atPath: "/var/db/phxboot.pending")
 
     t.cppcSupported = sysctlInt("debug.phx_cppc_supported") ?? 0
     t.cppcEnabled = sysctlInt("debug.phx_cppc_enable") ?? 0

@@ -1187,12 +1187,15 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
                                         PhxMTLFunction *vsFn,
                                         PhxMTLFunction *fsFn);
 
+@class PhxMTLBinaryArchive;
+
 @interface PhxMTLComputePipelineState : NSObject <MTLComputePipelineState> {
   @public
     PhxMTLDevice *_device;
     PhxMTLFunction *_function;
     NSArray<PhxMTLFunction *> *_linkedFunctions;
     NSArray<NSData *> *_extraMtlbs;
+    NSArray<PhxMTLBinaryArchive *> *_binaryArchives;
     phx_compiled_shader_t _compiled;
     phx_slab_alloc_t _isaAlloc;
     uint64_t _isaTimeoutGen;
@@ -1203,6 +1206,13 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
     BOOL _diagLogged;
     NSString *_label;
 }
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                      function:(PhxMTLFunction *)fn
+               linkedFunctions:(NSArray<PhxMTLFunction *> *)linkedFns
+                    extraMtlbs:(NSArray<NSData *> *)extraMtlbs
+                binaryArchives:(NSArray<id<MTLBinaryArchive>> *)binaryArchives
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
+                         error:(NSError **)err;
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                       function:(PhxMTLFunction *)fn
                linkedFunctions:(NSArray<PhxMTLFunction *> *)linkedFns
@@ -1274,6 +1284,7 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
     NSUInteger _maxTotalThreadgroupsPerMeshGrid;
     NSArray<NSData *> *_objExtraMtlbs;
     NSArray<PhxMTLFunction *> *_objLinkedFns;
+    NSArray<PhxMTLBinaryArchive *> *_binaryArchives;
     NSMutableDictionary<NSString *, id> *_objWgVariants;
     NSMutableDictionary<NSString *, id> *_meshWgVariants;
     uint64_t _gpuHandle;
@@ -1281,6 +1292,14 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
 }
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                     descriptor:(MTLRenderPipelineDescriptor *)desc
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
+                         error:(NSError **)err;
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                    descriptor:(MTLRenderPipelineDescriptor *)desc
+                         error:(NSError **)err;
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                meshDescriptor:(MTLMeshRenderPipelineDescriptor *)desc
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
                          error:(NSError **)err;
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                 meshDescriptor:(MTLMeshRenderPipelineDescriptor *)desc
@@ -1307,9 +1326,36 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
   @public
     PhxMTLDevice *_device;
     NSString *_label;
+    NSMutableDictionary<NSString *, NSData *> *_entries;
+    pthread_mutex_t _lock;
+    bool _lockInit;
 }
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                    descriptor:(MTLBinaryArchiveDescriptor *)descriptor
+                         error:(NSError **)err;
 - (instancetype)initWithDevice:(PhxMTLDevice *)device label:(NSString *)label;
+- (BOOL)phxLookupKey:(const char *)keyHex outBlob:(uint8_t **)outBlob outLen:(size_t *)outLen;
+- (void)phxStoreKey:(const char *)keyHex blob:(const uint8_t *)blob len:(size_t)len;
+- (NSUInteger)phxEntryCount;
 @end
+
+BOOL phx_archive_add_compute_pipeline(PhxMTLDevice *device,
+                                      MTLComputePipelineDescriptor *desc,
+                                      PhxMTLBinaryArchive *target,
+                                      NSError *__autoreleasing *err);
+BOOL phx_archive_add_render_pipeline(PhxMTLDevice *device,
+                                     MTLRenderPipelineDescriptor *desc,
+                                     PhxMTLBinaryArchive *target,
+                                     NSError *__autoreleasing *err);
+BOOL phx_archive_add_mesh_pipeline(PhxMTLDevice *device,
+                                   MTLMeshRenderPipelineDescriptor *desc,
+                                   PhxMTLBinaryArchive *target,
+                                   NSError *__autoreleasing *err);
+BOOL phx_archive_add_function(PhxMTLDevice *device,
+                              MTLFunctionDescriptor *desc,
+                              id<MTLLibrary> library,
+                              PhxMTLBinaryArchive *target,
+                              NSError *__autoreleasing *err);
 
 @interface PhxMTLResidencySet : NSObject {
   @public
@@ -1438,6 +1484,7 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
     uint64_t _resId;
     uint64_t _allocTimeoutGen;
     NSUInteger _functionCount;
+    NSMutableDictionary<NSNumber *, id<MTLBuffer>> *_boundBuffers;
     MTLPurgeableState _purgeableState;
     NSString *_label;
 }

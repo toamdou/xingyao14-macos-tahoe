@@ -26,11 +26,27 @@
                         nir_channel(&b_, m, 2));
     }
 
+    nir_def *rt_is_finite(nir_def *v) {
+        return nir_ine_imm(&b_, nir_iand_imm(&b_, v, 0x7F800000), 0x7F800000);
+    }
+
     bool lower_raytracing_call(const std::string &name,
                                const AirInst &inst,
                                const std::vector<AirVal> &args,
                                AirVal &out) {
         out.type_id = inst.type_id;
+        /* Preserve IEEE inf/NaN/signed-zero on all synthesized traversal math:
+         * axis-aligned rays produce frcp(0)=inf and users pass tmax=INFINITY,
+         * which Mesa's nir_opt_algebraic mis-folds under nir_fp_fast_math
+         * (e.g. is_not_positive(+inf)==true -> flt(thit, +inf) folded to false). */
+        static constexpr unsigned kRtFpMathCtrl = nir_fp_preserve_sz_inf_nan;
+        const unsigned saved_fp_math_ctrl = b_.fp_math_ctrl;
+        struct RtFpCtrlGuard {
+            unsigned &slot;
+            unsigned saved;
+            ~RtFpCtrlGuard() { slot = saved; }
+        } fp_ctrl_guard{b_.fp_math_ctrl, saved_fp_math_ctrl};
+        b_.fp_math_ctrl = kRtFpMathCtrl;
 
         if (name == "air.get_null_intersection_function_table") {
             out.is_ptr = true;
@@ -70,6 +86,7 @@
         const bool has_curve_data = contains(name, ".curve_data");
         const bool has_world_space = contains(name, ".world_space_data");
         const bool has_motion = contains(name, ".motion");
+        const bool has_extended_limits = contains(name, ".extended_limits");
 
         nir_def *origin = resize_vec(args[0].ssa, 3);
         nir_def *dir = resize_vec(args[1].ssa, 3);
@@ -84,12 +101,16 @@
         if (!as_va) as_va = nir_imm_int64(&b_, 0);
 
         size_t aidx = 5;
-        nir_def *ray_mask = nir_imm_int(&b_, 0xFF);
+        nir_def *ray_mask = has_extended_limits
+                                ? nir_imm_int(&b_, static_cast<int>(0xFFFFFFFFu))
+                                : nir_imm_int(&b_, 0xFF);
         if (has_instancing && aidx < args.size() && !args[aidx].is_ptr && args[aidx].ssa) {
             ray_mask = as_u32(args[aidx++].ssa);
         }
+        nir_def *motion_time = nir_imm_float(&b_, 0.0f);
         if (has_motion && aidx < args.size() && !args[aidx].is_ptr && args[aidx].ssa) {
-            ++aidx; /* motion time */
+            motion_time = args[aidx++].ssa;
+            if (motion_time->bit_size == 16) motion_time = nir_f2f32(&b_, motion_time);
         }
 
         nir_def *ift_va = nir_imm_int64(&b_, 0);
@@ -97,11 +118,22 @@
             if (nir_def *v = eval_icb_arg_va(args[aidx])) ift_va = v;
             ++aidx;
         }
-        /* Skip optional payload pointer + i64 payload size */
+        /* Capture optional payload pointer (LocalAlloca / GlobalAddr) + i64 payload byte size */
+        AirVal payload_arg{};
+        bool has_payload_ptr = false;
         if (aidx < args.size() && args[aidx].is_ptr) {
-            ++aidx;
+            payload_arg = args[aidx++];
+            has_payload_ptr = (payload_arg.ptr.kind != PtrKind::Invalid &&
+                               payload_arg.ptr.kind != PtrKind::PredicatedOff &&
+                               !payload_arg.ptr.is_null_or_dead_const);
         }
+        bool has_const_payload_sz = false;
+        uint64_t caller_payload_sz = 0u;
         if (aidx < args.size() && !args[aidx].is_ptr && args[aidx].ssa && args[aidx].ssa->bit_size == 64) {
+            has_const_payload_sz = eval_const_u64(args[aidx].ssa, caller_payload_sz);
+            if (has_const_payload_sz && caller_payload_sz == 0u) {
+                has_payload_ptr = false;
+            }
             ++aidx;
         }
 
@@ -124,6 +156,266 @@
                              ? args.back().ssa
                              : nir_ine_imm(&b_, args.back().ssa, 0);
         }
+
+        /* M10B-2: Collect linked [[intersection(triangle/bounding_box)]] callbacks compatible
+         * with this air.intersect.* call site (geometry kind, instancing, payload size). */
+        struct RtIsectCand {
+            std::string link_name;
+            uint32_t fn_id = 0u;
+            const LinkedFunctionTarget *target = nullptr;
+            const AirModule *mod = nullptr;
+            const AirFunction *fn = nullptr;
+            const AirEntryPointMeta *ep = nullptr;
+        };
+        std::vector<RtIsectCand> tri_cands;
+        std::vector<RtIsectCand> bbox_cands;
+        if (!opts_.linked_functions.empty()) {
+            std::vector<std::string> sorted_names;
+            sorted_names.reserve(opts_.linked_functions.size());
+            for (const auto &kv : opts_.linked_functions) {
+                sorted_names.push_back(kv.first);
+            }
+            std::sort(sorted_names.begin(), sorted_names.end());
+
+            std::unordered_set<uint32_t> seen_tri_ids;
+            std::unordered_set<uint32_t> seen_bbox_ids;
+            for (const std::string &lname : sorted_names) {
+                const auto &tgt = opts_.linked_functions.at(lname);
+                if (!tgt.module) continue;
+                const AirEntryPointMeta *ep = nullptr;
+                for (const auto &e : tgt.module->entries) {
+                    if (e.stage == AirStage::Intersection && e.func_name == tgt.entry_name) {
+                        ep = &e;
+                        break;
+                    }
+                }
+                if (!ep) continue;
+                if (ep->intersection_geom != 1u && ep->intersection_geom != 2u) continue;
+                if (ep->intersection_instancing && !has_instancing) continue;
+                bool callee_needs_payload = false;
+                for (const auto &am : ep->inputs) {
+                    if (am.kind == AirArgKind::Payload) {
+                        callee_needs_payload = true;
+                        break;
+                    }
+                }
+                if (callee_needs_payload) {
+                    if (!has_payload_ptr) continue;
+                    if (has_const_payload_sz && ep->payload_size > 0u &&
+                        ep->payload_size != caller_payload_sz) {
+                        continue;
+                    }
+                }
+                const AirFunction *cfn = tgt.module->find_function_by_name(tgt.entry_name);
+                if (!cfn || cfn->is_declaration) continue;
+                const uint32_t fid = phx_rt_fn_name_id(lname.c_str());
+                if (fid == PHX_IFT_ENTRY_NONE || fid == PHX_IFT_ENTRY_OPAQUE_TRI) continue;
+
+                RtIsectCand c;
+                c.link_name = lname;
+                c.fn_id = fid;
+                c.target = &tgt;
+                c.mod = tgt.module.get();
+                c.fn = cfn;
+                c.ep = ep;
+                if (ep->intersection_geom == 1u) {
+                    if (seen_tri_ids.insert(fid).second) tri_cands.push_back(std::move(c));
+                } else if (ep->intersection_geom == 2u) {
+                    if (seen_bbox_ids.insert(fid).second) bbox_cands.push_back(std::move(c));
+                }
+            }
+            /* Hoist air.static_init constructors for candidate modules above the BVH loop
+             * so initialized globals dominate every conditional switch(fid) branch. */
+            for (const auto &c : tri_cands) {
+                if (!ensure_module_initialized(*c.mod, &c.target->func_constants)) return false;
+            }
+            for (const auto &c : bbox_cands) {
+                if (!ensure_module_initialized(*c.mod, &c.target->func_constants)) return false;
+            }
+            b_.fp_math_ctrl = kRtFpMathCtrl;
+        }
+
+        auto emit_isect_callback = [&](const RtIsectCand &cand,
+                                       nir_def *cb_prim_id,
+                                       nir_def *cb_geom_id,
+                                       nir_def *cb_inst_id,
+                                       nir_def *cb_user_id,
+                                       nir_def *cb_bary_v2,
+                                       nir_def *cb_dist,
+                                       nir_def *cb_front,
+                                       nir_def *cb_cur_o,
+                                       nir_def *cb_cur_d,
+                                       nir_def *cb_cur_tmax,
+                                       nir_variable *out_accept_var,
+                                       nir_variable *out_cont_var,
+                                       nir_variable *out_dist_var) -> bool {
+            std::unordered_map<uint32_t, const AirArgMeta *> arg_meta;
+            for (const auto &am : cand.ep->inputs) {
+                arg_meta[am.arg_index] = &am;
+            }
+            const size_t nargs = cand.fn->arg_value_ids.size();
+            std::vector<AirVal> cargs(nargs);
+            const AirModule *saved_mod = cur_mod_;
+            cur_mod_ = cand.mod;
+
+            auto coerce_val = [&](nir_def *d, uint32_t atid) -> nir_def * {
+                uint32_t nc = 1u, bs = 32u;
+                bool fp = false;
+                if (!d || !get_vec_info(atid, nc, bs, fp)) return d;
+                if (d->num_components != nc) d = resize_vec(d, nc);
+                if (fp) {
+                    if (d->bit_size != bs) {
+                        d = (bs == 16u) ? nir_f2f16(&b_, d) : nir_f2f32(&b_, d);
+                    }
+                } else {
+                    if (d->bit_size != bs) {
+                        if (bs == 1u) d = nir_ine_imm(&b_, d, 0);
+                        else if (d->bit_size == 1u) d = nir_b2iN(&b_, d, bs);
+                        else d = nir_u2uN(&b_, d, bs);
+                    }
+                }
+                return d;
+            };
+
+            for (size_t ai = 0; ai < nargs; ++ai) {
+                const uint32_t atid = (ai < cand.fn->arg_type_ids.size()) ? cand.fn->arg_type_ids[ai] : 0u;
+                auto mit = arg_meta.find(static_cast<uint32_t>(ai));
+                if (mit == arg_meta.end() || !mit->second) {
+                    cargs[ai] = make_zero_val(atid);
+                    continue;
+                }
+                const AirArgMeta &am = *mit->second;
+                AirVal av{};
+                av.type_id = atid;
+                switch (am.kind) {
+                    case AirArgKind::Buffer:
+                    case AirArgKind::ArgumentBuffer: {
+                        const uint32_t slot = am.location_index;
+                        if (slot < PHX_IFT_MAX_BUFFERS) {
+                            nir_def *va_pair = rt_load_global(
+                                nir_iadd_imm(&b_, ift_va,
+                                             static_cast<int64_t>(PHX_IFT_BUF_VA_OFFSET + slot * 8u)),
+                                2, 8);
+                            PointerRef p{};
+                            p.kind = PtrKind::GlobalAddr;
+                            p.global_va = nir_pack_64_2x32(&b_, va_pair);
+                            p.byte_offset = nir_imm_int(&b_, 0);
+                            p.is_constant_space = (am.address_space == 2u);
+                            p.access = am.access ? am.access : 1u;
+                            if (atid < cand.mod->types.size() &&
+                                cand.mod->types[atid].kind == TypeKind::Pointer) {
+                                p.pointee_tid = cand.mod->types[atid].elem_type;
+                                av.is_ptr = true;
+                                av.ptr = std::move(p);
+                            } else {
+                                if (!lower_load(p, atid, am.type_align ? am.type_align : 4u, av)) {
+                                    cur_mod_ = saved_mod;
+                                    return false;
+                                }
+                            }
+                        } else {
+                            av = make_zero_val(atid);
+                        }
+                        break;
+                    }
+                    case AirArgKind::Payload:
+                        av = payload_arg;
+                        break;
+                    case AirArgKind::InstanceId:
+                        av.ssa = coerce_val(cb_inst_id, atid);
+                        break;
+                    case AirArgKind::UserInstanceId:
+                        av.ssa = coerce_val(cb_user_id, atid);
+                        break;
+                    case AirArgKind::PrimitiveId:
+                        av.ssa = coerce_val(cb_prim_id, atid);
+                        break;
+                    case AirArgKind::GeometryId:
+                        av.ssa = coerce_val(cb_geom_id, atid);
+                        break;
+                    case AirArgKind::BarycentricCoord:
+                        av.ssa = coerce_val(cb_bary_v2, atid);
+                        break;
+                    case AirArgKind::Distance:
+                        av.ssa = coerce_val(cb_dist, atid);
+                        break;
+                    case AirArgKind::FrontFacing:
+                        av.ssa = coerce_val(cb_front, atid);
+                        break;
+                    case AirArgKind::RayOrigin:
+                        av.ssa = coerce_val(cb_cur_o, atid);
+                        break;
+                    case AirArgKind::RayDirection:
+                        av.ssa = coerce_val(cb_cur_d, atid);
+                        break;
+                    case AirArgKind::WorldSpaceOrigin:
+                        av.ssa = coerce_val(origin, atid);
+                        break;
+                    case AirArgKind::WorldSpaceDirection:
+                        av.ssa = coerce_val(dir, atid);
+                        break;
+                    case AirArgKind::RayMinDistance:
+                        av.ssa = coerce_val(tmin, atid);
+                        break;
+                    case AirArgKind::RayMaxDistance:
+                        av.ssa = coerce_val(cb_cur_tmax, atid);
+                        break;
+                    case AirArgKind::RayTime:
+                        av.ssa = coerce_val(motion_time, atid);
+                        break;
+                    case AirArgKind::CurveParameter:
+                        av.ssa = coerce_val(nir_imm_float(&b_, 0.0f), atid);
+                        break;
+                    default:
+                        av = make_zero_val(atid);
+                        break;
+                }
+                cargs[ai] = std::move(av);
+            }
+            cur_mod_ = saved_mod;
+
+            AirVal cb_ret{};
+            if (!inline_call_target(*cand.mod, *cand.fn, cargs, UINT32_MAX, cb_ret,
+                                    &cand.target->func_constants)) {
+                return false;
+            }
+            b_.fp_math_ctrl = kRtFpMathCtrl;
+
+            auto as_i1 = [&](nir_def *d) -> nir_def * {
+                if (!d) return nir_imm_false(&b_);
+                return (d->bit_size == 1u) ? d : nir_ine_imm(&b_, d, 0);
+            };
+            nir_def *acc = nir_imm_false(&b_);
+            nir_def *cont = nir_imm_true(&b_);
+            nir_def *ret_dist = cb_dist;
+            if (cb_ret.is_agg) {
+                for (const auto &om : cand.ep->outputs) {
+                    if (om.struct_elem_index >= cb_ret.agg.size()) continue;
+                    nir_def *fv = cb_ret.agg[om.struct_elem_index].ssa;
+                    if (!fv) continue;
+                    if (om.kind == AirOutputKind::AcceptIntersection) {
+                        acc = as_i1(fv);
+                    } else if (om.kind == AirOutputKind::ContinueSearch) {
+                        cont = as_i1(fv);
+                    } else if (om.kind == AirOutputKind::IntersectionDistance) {
+                        ret_dist = (fv->bit_size == 16u) ? nir_f2f32(&b_, fv) : fv;
+                    }
+                }
+            } else if (cb_ret.ssa) {
+                if (cand.ep->outputs.size() == 1u &&
+                    cand.ep->outputs[0].kind == AirOutputKind::ContinueSearch) {
+                    cont = as_i1(cb_ret.ssa);
+                } else {
+                    acc = as_i1(cb_ret.ssa);
+                }
+            }
+            nir_store_var(&b_, out_accept_var, acc, 0x1);
+            nir_store_var(&b_, out_cont_var, cont, 0x1);
+            if (out_dist_var) {
+                nir_store_var(&b_, out_dist_var, ret_dist, 0x1);
+            }
+            return true;
+        };
 
         /* GFX11 hardware BVH4 descriptor covering full 48-bit VA space:
          *   bvh_size = 1ull << 42 (64B blocks -> 2^48 bytes)
@@ -200,7 +492,6 @@
                 nir_store_var(&b_, cur_inst_flg_var, nir_imm_int(&b_, 0), 0x1);
                 nir_store_var(&b_, cur_inst_va_var,  nir_imm_int64(&b_, 0), 0x1);
 
-                nir_def *inf_f = nir_imm_float(&b_, __builtin_inff());
                 nir_def *winding_ccw = nir_ine_imm(&b_, winding, 0);
                 nir_def *allow_tri = nir_iand(&b_,
                                               nir_ieq_imm(&b_, nir_iand_imm(&b_, geom_cull, 1), 0),
@@ -304,7 +595,7 @@
                                                               nir_fge(&b_, cur_tm, t_val));
                                 nir_def *t_ok = nir_iand(&b_,
                                                          nir_iand(&b_, nir_fge(&b_, t_val, tmin),
-                                                                  nir_flt(&b_, t_val, inf_f)),
+                                                                  rt_is_finite(t_val)),
                                                          better_t);
                                 nir_push_if(&b_, t_ok);
                                 {
@@ -339,49 +630,93 @@
                                             nir_iand(&b_, nir_ieq_imm(&b_, op_cull, 1), is_op),
                                             nir_iand(&b_, nir_ieq_imm(&b_, op_cull, 2), nir_inot(&b_, is_op)));
 
-                                        /* If non-opaque and IFT is bound, check IFT entry opaque-tri flag */
-                                        nir_def *ift_ok = nir_imm_true(&b_);
-                                        nir_def *check_ift = nir_iand(&b_, nir_ine_imm(&b_, ift_va, 0), nir_inot(&b_, is_op));
-                                        nir_variable *ift_ok_var = create_temp_var(glsl_bool_type(), "rt_iftok");
-                                        nir_store_var(&b_, ift_ok_var, ift_ok, 0x1);
-                                        nir_push_if(&b_, check_ift);
-                                        {
-                                            nir_def *g_ift = nir_channel(&b_, tmeta, 2);
-                                            nir_def *i_ift = nir_ushr_imm(&b_, iflg, 8);
-                                            nir_def *idx_ift = nir_iadd(&b_, g_ift, i_ift);
-                                            nir_def *ift_cnt = rt_load_global(ift_va, 1, 4);
-                                            nir_push_if(&b_, nir_ult(&b_, idx_ift, ift_cnt));
-                                            {
-                                                nir_def *eaddr = nir_iadd(&b_, nir_iadd_imm(&b_, ift_va, 16),
-                                                                          nir_u2u64(&b_, nir_ishl_imm(&b_, idx_ift, 2)));
-                                                nir_def *eflg = rt_load_global(eaddr, 1, 4);
-                                                nir_store_var(&b_, ift_ok_var,
-                                                              nir_ine_imm(&b_, nir_iand_imm(&b_, eflg, 1), 0), 0x1);
-                                            }
-                                            nir_push_else(&b_, nullptr);
-                                            {
-                                                nir_store_var(&b_, ift_ok_var, nir_imm_false(&b_), 0x1);
-                                            }
-                                            nir_pop_if(&b_, nullptr);
-                                        }
-                                        nir_pop_if(&b_, nullptr);
-
-                                        nir_push_if(&b_, nir_iand(&b_, nir_inot(&b_, op_culled),
-                                                                  nir_load_var(&b_, ift_ok_var)));
+                                        nir_push_if(&b_, nir_inot(&b_, op_culled));
                                         {
                                             nir_def *bary_u = nir_fdiv(&b_, nir_channel(&b_, hw_res, 2), t_den);
                                             nir_def *bary_v = nir_fdiv(&b_, nir_channel(&b_, hw_res, 3), t_den);
-                                            nir_store_var(&b_, hit_type_var,    nir_imm_int(&b_, 1), 0x1);
-                                            nir_store_var(&b_, hit_dist_var,    t_val, 0x1);
-                                            nir_store_var(&b_, cur_tmax_var,    t_val, 0x1);
-                                            nir_store_var(&b_, hit_prim_var,    prim_id, 0x1);
-                                            nir_store_var(&b_, hit_geom_var,    geom_id, 0x1);
-                                            nir_store_var(&b_, hit_inst_var,    nir_load_var(&b_, cur_inst_id_var), 0x1);
-                                            nir_store_var(&b_, hit_user_var,    nir_load_var(&b_, cur_user_id_var), 0x1);
-                                            nir_store_var(&b_, hit_bary_var,    nir_vec2(&b_, bary_u, bary_v), 0x3);
-                                            nir_store_var(&b_, hit_front_var,   front, 0x1);
-                                            nir_store_var(&b_, hit_inst_va_var, nir_load_var(&b_, cur_inst_va_var), 0x1);
-                                            nir_push_if(&b_, accept_any);
+                                            nir_def *bary_v2 = nir_vec2(&b_, bary_u, bary_v);
+
+                                            /* If non-opaque and IFT is bound, dispatch opaque-tri or dynamic callback */
+                                            nir_variable *ift_ok_var = create_temp_var(glsl_bool_type(), "rt_iftok");
+                                            nir_variable *ift_cont_var = create_temp_var(glsl_bool_type(), "rt_iftcont");
+                                            nir_store_var(&b_, ift_ok_var, nir_imm_true(&b_), 0x1);
+                                            nir_store_var(&b_, ift_cont_var, nir_imm_true(&b_), 0x1);
+
+                                            nir_def *check_ift = nir_iand(&b_, nir_ine_imm(&b_, ift_va, 0), nir_inot(&b_, is_op));
+                                            nir_push_if(&b_, check_ift);
+                                            {
+                                                nir_def *g_ift = nir_channel(&b_, tmeta, 2);
+                                                nir_def *i_ift = nir_ushr_imm(&b_, iflg, 8);
+                                                nir_def *idx_ift = nir_iadd(&b_, g_ift, i_ift);
+                                                nir_def *ift_cnt = rt_load_global(ift_va, 1, 4);
+                                                nir_store_var(&b_, ift_ok_var, nir_imm_false(&b_), 0x1);
+                                                nir_push_if(&b_, nir_ult(&b_, idx_ift, ift_cnt));
+                                                {
+                                                    nir_def *eaddr = nir_iadd(&b_,
+                                                                              nir_iadd_imm(&b_, ift_va, PHX_IFT_ENTRIES_OFFSET),
+                                                                              nir_u2u64(&b_, nir_ishl_imm(&b_, idx_ift, 2)));
+                                                    nir_def *fid = rt_load_global(eaddr, 1, 4);
+                                                    nir_push_if(&b_, nir_ieq_imm(&b_, fid, static_cast<int>(PHX_IFT_ENTRY_OPAQUE_TRI)));
+                                                    {
+                                                        nir_store_var(&b_, ift_ok_var, nir_imm_true(&b_), 0x1);
+                                                    }
+                                                    if (!tri_cands.empty()) {
+                                                        nir_push_else(&b_, nullptr);
+                                                        {
+                                                            std::vector<nir_if *> cifs;
+                                                            cifs.reserve(tri_cands.size());
+                                                            for (size_t ci = 0; ci < tri_cands.size(); ++ci) {
+                                                                nir_if *cif = nir_push_if(
+                                                                    &b_, nir_ieq_imm(&b_, fid, static_cast<int>(tri_cands[ci].fn_id)));
+                                                                cifs.push_back(cif);
+                                                                if (!emit_isect_callback(
+                                                                        tri_cands[ci],
+                                                                        prim_id, geom_id,
+                                                                        nir_load_var(&b_, cur_inst_id_var),
+                                                                        nir_load_var(&b_, cur_user_id_var),
+                                                                        bary_v2, t_val, front,
+                                                                        nir_load_var(&b_, cur_o_var),
+                                                                        nir_load_var(&b_, cur_d_var),
+                                                                        nir_load_var(&b_, cur_tmax_var),
+                                                                        ift_ok_var, ift_cont_var, nullptr)) {
+                                                                    return false;
+                                                                }
+                                                                if (ci + 1u < tri_cands.size()) {
+                                                                    nir_push_else(&b_, cif);
+                                                                }
+                                                            }
+                                                            for (auto it = cifs.rbegin(); it != cifs.rend(); ++it) {
+                                                                nir_pop_if(&b_, *it);
+                                                            }
+                                                        }
+                                                    }
+                                                    nir_pop_if(&b_, nullptr);
+                                                }
+                                                nir_pop_if(&b_, nullptr);
+                                            }
+                                            nir_pop_if(&b_, nullptr);
+
+                                            nir_push_if(&b_, nir_load_var(&b_, ift_ok_var));
+                                            {
+                                                nir_store_var(&b_, hit_type_var,    nir_imm_int(&b_, 1), 0x1);
+                                                nir_store_var(&b_, hit_dist_var,    t_val, 0x1);
+                                                nir_store_var(&b_, cur_tmax_var,    t_val, 0x1);
+                                                nir_store_var(&b_, hit_prim_var,    prim_id, 0x1);
+                                                nir_store_var(&b_, hit_geom_var,    geom_id, 0x1);
+                                                nir_store_var(&b_, hit_inst_var,    nir_load_var(&b_, cur_inst_id_var), 0x1);
+                                                nir_store_var(&b_, hit_user_var,    nir_load_var(&b_, cur_user_id_var), 0x1);
+                                                nir_store_var(&b_, hit_bary_var,    bary_v2, 0x3);
+                                                nir_store_var(&b_, hit_front_var,   front, 0x1);
+                                                nir_store_var(&b_, hit_inst_va_var, nir_load_var(&b_, cur_inst_va_var), 0x1);
+                                                nir_push_if(&b_, accept_any);
+                                                {
+                                                    nir_jump(&b_, nir_jump_break);
+                                                }
+                                                nir_pop_if(&b_, nullptr);
+                                            }
+                                            nir_pop_if(&b_, nullptr);
+
+                                            nir_push_if(&b_, nir_inot(&b_, nir_load_var(&b_, ift_cont_var)));
                                             {
                                                 nir_jump(&b_, nir_jump_break);
                                             }
@@ -408,16 +743,21 @@
                                 nir_def *blas_base = nir_pack_64_2x32(&b_, nir_channels(&b_, iw0, 0x3));
                                 nir_def *user_id = nir_channel(&b_, iw0, 2);
                                 nir_def *mflags  = nir_channel(&b_, iw0, 3);
-                                nir_def *imask   = nir_iand_imm(&b_, mflags, 0xFF);
                                 nir_def *iopts   = nir_iand_imm(&b_, nir_ushr_imm(&b_, mflags, 8), 0xFF);
                                 nir_def *iift    = nir_ushr_imm(&b_, mflags, 16);
 
-                                nir_def *iw4 = rt_load_global(nir_iadd_imm(&b_, iva, 64), 3, 16);
+                                nir_def *iw4 = rt_load_global(nir_iadd_imm(&b_, iva, 64), 4, 16);
                                 nir_def *inst_id   = nir_channel(&b_, iw4, 0);
                                 nir_def *blas_root = nir_channel(&b_, iw4, 2);
+                                nir_def *imask     = has_extended_limits
+                                                         ? nir_channel(&b_, iw4, 3)
+                                                         : nir_iand_imm(&b_, mflags, 0xFF);
+                                nir_def *rmask     = has_extended_limits
+                                                         ? ray_mask
+                                                         : nir_iand_imm(&b_, ray_mask, 0xFF);
 
                                 nir_def *enter = nir_iand(&b_,
-                                                          nir_ine_imm(&b_, nir_iand(&b_, imask, ray_mask), 0),
+                                                          nir_ine_imm(&b_, nir_iand(&b_, imask, rmask), 0),
                                                           nir_ine_imm(&b_, blas_root, static_cast<int>(0xFFFFFFFFu)));
                                 nir_push_if(&b_, enter);
                                 {
@@ -476,7 +816,7 @@
                                                            nir_fge(&b_, cur_tm, thit));
                             nir_def *aabb_hit = nir_iand(&b_,
                                                          nir_iand(&b_, nir_fge(&b_, tfar, tnear),
-                                                                  nir_flt(&b_, thit, inf_f)),
+                                                                  rt_is_finite(thit)),
                                                          nir_iand(&b_, nir_fge(&b_, tfar, thit),
                                                                   better_ta));
                             nir_push_if(&b_, aabb_hit);
@@ -498,41 +838,97 @@
                                     nir_iand(&b_, nir_ieq_imm(&b_, op_cull, 1), is_op_a),
                                     nir_iand(&b_, nir_ieq_imm(&b_, op_cull, 2), nir_inot(&b_, is_op_a)));
 
-                                nir_variable *a_ift_ok = create_temp_var(glsl_bool_type(), "rt_aiftok");
-                                nir_store_var(&b_, a_ift_ok, nir_imm_true(&b_), 0x1);
-                                nir_push_if(&b_, nir_iand(&b_, nir_ine_imm(&b_, ift_va, 0), nir_inot(&b_, is_op_a)));
+                                nir_push_if(&b_, nir_inot(&b_, op_culled_a));
                                 {
-                                    nir_def *idx_ift = nir_iadd(&b_, nir_channel(&b_, ameta, 2),
-                                                                nir_ushr_imm(&b_, iflg_a, 8));
-                                    nir_def *ift_cnt = rt_load_global(ift_va, 1, 4);
-                                    nir_push_if(&b_, nir_ult(&b_, idx_ift, ift_cnt));
+                                    nir_variable *a_ift_ok = create_temp_var(glsl_bool_type(), "rt_aiftok");
+                                    nir_variable *a_ift_cont = create_temp_var(glsl_bool_type(), "rt_aiftcont");
+                                    nir_variable *a_hit_t = create_temp_var(glsl_float_type(), "rt_ahitt");
+                                    nir_store_var(&b_, a_ift_ok, nir_imm_true(&b_), 0x1);
+                                    nir_store_var(&b_, a_ift_cont, nir_imm_true(&b_), 0x1);
+                                    nir_store_var(&b_, a_hit_t, thit, 0x1);
+
+                                    nir_push_if(&b_, nir_ine_imm(&b_, ift_va, 0));
                                     {
-                                        nir_def *eaddr = nir_iadd(&b_, nir_iadd_imm(&b_, ift_va, 16),
-                                                                  nir_u2u64(&b_, nir_ishl_imm(&b_, idx_ift, 2)));
-                                        nir_store_var(&b_, a_ift_ok,
-                                                      nir_ine_imm(&b_, nir_iand_imm(&b_, rt_load_global(eaddr, 1, 4), 1), 0),
-                                                      0x1);
-                                    }
-                                    nir_push_else(&b_, nullptr);
-                                    {
+                                        nir_def *idx_ift = nir_iadd(&b_, nir_channel(&b_, ameta, 2),
+                                                                    nir_ushr_imm(&b_, iflg_a, 8));
+                                        nir_def *ift_cnt = rt_load_global(ift_va, 1, 4);
                                         nir_store_var(&b_, a_ift_ok, nir_imm_false(&b_), 0x1);
+                                        nir_push_if(&b_, nir_ult(&b_, idx_ift, ift_cnt));
+                                        {
+                                            nir_def *eaddr = nir_iadd(&b_,
+                                                                      nir_iadd_imm(&b_, ift_va, PHX_IFT_ENTRIES_OFFSET),
+                                                                      nir_u2u64(&b_, nir_ishl_imm(&b_, idx_ift, 2)));
+                                            nir_def *fid = rt_load_global(eaddr, 1, 4);
+                                            nir_push_if(&b_, nir_ieq_imm(&b_, fid, static_cast<int>(PHX_IFT_ENTRY_OPAQUE_TRI)));
+                                            {
+                                                nir_store_var(&b_, a_ift_ok, nir_imm_true(&b_), 0x1);
+                                            }
+                                            if (!bbox_cands.empty()) {
+                                                nir_push_else(&b_, nullptr);
+                                                {
+                                                    std::vector<nir_if *> bifs;
+                                                    bifs.reserve(bbox_cands.size());
+                                                    for (size_t bi = 0; bi < bbox_cands.size(); ++bi) {
+                                                        nir_if *bif = nir_push_if(
+                                                            &b_, nir_ieq_imm(&b_, fid, static_cast<int>(bbox_cands[bi].fn_id)));
+                                                        bifs.push_back(bif);
+                                                        if (!emit_isect_callback(
+                                                                bbox_cands[bi],
+                                                                prim_id, geom_id,
+                                                                nir_load_var(&b_, cur_inst_id_var),
+                                                                nir_load_var(&b_, cur_user_id_var),
+                                                                nir_imm_vec2(&b_, 0.0f, 0.0f), thit,
+                                                                nir_imm_true(&b_),
+                                                                nir_load_var(&b_, cur_o_var),
+                                                                nir_load_var(&b_, cur_d_var),
+                                                                nir_load_var(&b_, cur_tmax_var),
+                                                                a_ift_ok, a_ift_cont, a_hit_t)) {
+                                                            return false;
+                                                        }
+                                                        if (bi + 1u < bbox_cands.size()) {
+                                                            nir_push_else(&b_, bif);
+                                                        }
+                                                    }
+                                                    for (auto it = bifs.rbegin(); it != bifs.rend(); ++it) {
+                                                        nir_pop_if(&b_, *it);
+                                                    }
+                                                }
+                                            }
+                                            nir_pop_if(&b_, nullptr);
+                                        }
+                                        nir_pop_if(&b_, nullptr);
                                     }
                                     nir_pop_if(&b_, nullptr);
-                                }
-                                nir_pop_if(&b_, nullptr);
 
-                                nir_push_if(&b_, nir_iand(&b_, nir_inot(&b_, op_culled_a),
-                                                          nir_load_var(&b_, a_ift_ok)));
-                                {
-                                    nir_store_var(&b_, hit_type_var,    nir_imm_int(&b_, 2), 0x1);
-                                    nir_store_var(&b_, hit_dist_var,    thit, 0x1);
-                                    nir_store_var(&b_, cur_tmax_var,    thit, 0x1);
-                                    nir_store_var(&b_, hit_prim_var,    prim_id, 0x1);
-                                    nir_store_var(&b_, hit_geom_var,    geom_id, 0x1);
-                                    nir_store_var(&b_, hit_inst_var,    nir_load_var(&b_, cur_inst_id_var), 0x1);
-                                    nir_store_var(&b_, hit_user_var,    nir_load_var(&b_, cur_user_id_var), 0x1);
-                                    nir_store_var(&b_, hit_inst_va_var, nir_load_var(&b_, cur_inst_va_var), 0x1);
-                                    nir_push_if(&b_, accept_any);
+                                    nir_def *fin_t = nir_load_var(&b_, a_hit_t);
+                                    nir_def *cur_tm_post = nir_load_var(&b_, cur_tmax_var);
+                                    nir_def *has_hit_post = nir_ine_imm(&b_, nir_load_var(&b_, hit_type_var), 0);
+                                    nir_def *better_fin = nir_bcsel(&b_, has_hit_post,
+                                                                    nir_flt(&b_, fin_t, cur_tm_post),
+                                                                    nir_fge(&b_, cur_tm_post, fin_t));
+                                    nir_def *fin_ok = nir_iand(&b_,
+                                                               nir_load_var(&b_, a_ift_ok),
+                                                               nir_iand(&b_, nir_fge(&b_, fin_t, tmin),
+                                                                        nir_iand(&b_, rt_is_finite(fin_t), better_fin)));
+                                    nir_push_if(&b_, fin_ok);
+                                    {
+                                        nir_store_var(&b_, hit_type_var,    nir_imm_int(&b_, 2), 0x1);
+                                        nir_store_var(&b_, hit_dist_var,    fin_t, 0x1);
+                                        nir_store_var(&b_, cur_tmax_var,    fin_t, 0x1);
+                                        nir_store_var(&b_, hit_prim_var,    prim_id, 0x1);
+                                        nir_store_var(&b_, hit_geom_var,    geom_id, 0x1);
+                                        nir_store_var(&b_, hit_inst_var,    nir_load_var(&b_, cur_inst_id_var), 0x1);
+                                        nir_store_var(&b_, hit_user_var,    nir_load_var(&b_, cur_user_id_var), 0x1);
+                                        nir_store_var(&b_, hit_inst_va_var, nir_load_var(&b_, cur_inst_va_var), 0x1);
+                                        nir_push_if(&b_, accept_any);
+                                        {
+                                            nir_jump(&b_, nir_jump_break);
+                                        }
+                                        nir_pop_if(&b_, nullptr);
+                                    }
+                                    nir_pop_if(&b_, nullptr);
+
+                                    nir_push_if(&b_, nir_inot(&b_, nir_load_var(&b_, a_ift_cont)));
                                     {
                                         nir_jump(&b_, nir_jump_break);
                                     }

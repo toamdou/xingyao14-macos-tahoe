@@ -728,11 +728,18 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
 
     char cacheDir[PATH_MAX];
     const char *cacheDirPtr = nullptr;
+    const char *envCacheDir = getenv("PHX_NATIVE_CACHE_DIR");
+    if (envCacheDir && envCacheDir[0] == '/' &&
+        strlen(envCacheDir) < sizeof(cacheDir) &&
+        probeCacheDirWritable(envCacheDir)) {
+        snprintf(cacheDir, sizeof(cacheDir), "%s", envCacheDir);
+        cacheDirPtr = cacheDir;
+    }
     char darwinCache[PATH_MAX];
     const char *prog = getprogname();
     const bool isWindowServerProc =
         (getuid() == 88u) || (prog && strcmp(prog, "WindowServer") == 0);
-    const size_t dcLen = confstr(_CS_DARWIN_USER_CACHE_DIR, darwinCache, sizeof(darwinCache));
+    const size_t dcLen = cacheDirPtr ? 0u : confstr(_CS_DARWIN_USER_CACHE_DIR, darwinCache, sizeof(darwinCache));
     if (dcLen > 1u && dcLen < sizeof(darwinCache) && darwinCache[0] == '/') {
         if (prog && prog[0] != '\0' && !strchr(prog, '/')) {
             char progParent[PATH_MAX];
@@ -2184,8 +2191,9 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
                                                  error:(NSError *__autoreleasing *)error
 {
     if (error) *error = nil;
-    NSString *lbl = (descriptor && descriptor.url) ? descriptor.url.lastPathComponent : nil;
-    return [[PhxMTLBinaryArchive alloc] initWithDevice:self label:lbl];
+    return [[PhxMTLBinaryArchive alloc] initWithDevice:self
+                                            descriptor:descriptor
+                                                 error:error];
 }
 
 - (id)newResidencySetWithDescriptor:(id)descriptor
@@ -3798,11 +3806,14 @@ static bool phx_is_blocked_nn_library_path(NSString *path)
     addDynLibs(descriptor.insertLibraries);
 #pragma clang diagnostic pop
 
+    const BOOL failOnMiss = ((options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0) ? YES : NO;
     PhxMTLComputePipelineState *pso =
         [[PhxMTLComputePipelineState alloc] initWithDevice:self
                                                   function:resolvedFn
                                            linkedFunctions:linkedFns
                                                 extraMtlbs:extraMtlbs
+                                            binaryArchives:descriptor.binaryArchives
+                                         failOnArchiveMiss:failOnMiss
                                                      error:error];
     if (!pso) {
         return nil;
@@ -3814,7 +3825,8 @@ static bool phx_is_blocked_nn_library_path(NSString *path)
         descriptor.maxTotalThreadsPerThreadgroup < pso->_maxTotalThreadsPerTG) {
         pso->_maxTotalThreadsPerTG = descriptor.maxTotalThreadsPerThreadgroup;
     }
-    const bool wantRefl = (options != MTLPipelineOptionNone) || (resolvedFn->_pluginReturnData != nil);
+    const bool wantRefl = ((options & ~MTLPipelineOptionFailOnBinaryArchiveMiss) != MTLPipelineOptionNone) ||
+                          (resolvedFn->_pluginReturnData != nil);
     if (reflection && wantRefl) {
         *reflection = (MTLComputePipelineReflection *)phx_build_compute_reflection(resolvedFn);
     }
@@ -3920,13 +3932,16 @@ static bool phx_is_blocked_nn_library_path(NSString *path)
     if (reflection) {
         *reflection = nil;
     }
+    const BOOL failOnMiss = ((options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0) ? YES : NO;
     PhxMTLRenderPipelineState *pso =
         [[PhxMTLRenderPipelineState alloc] initWithDevice:self
                                                descriptor:descriptor
+                                        failOnArchiveMiss:failOnMiss
                                                     error:error];
     const bool hasPluginRet = pso && ((pso->_vsFn && pso->_vsFn->_pluginReturnData != nil) ||
                                       (pso->_psFn && pso->_psFn->_pluginReturnData != nil));
-    const bool wantRefl = (options != MTLPipelineOptionNone) || hasPluginRet;
+    const bool wantRefl = ((options & ~MTLPipelineOptionFailOnBinaryArchiveMiss) != MTLPipelineOptionNone) ||
+                          hasPluginRet;
     if (pso && reflection && wantRefl) {
         *reflection = (MTLRenderPipelineReflection *)phx_build_render_reflection_with_fns(
             descriptor, pso->_vsFn, pso->_psFn);
@@ -3974,18 +3989,20 @@ static bool phx_is_blocked_nn_library_path(NSString *path)
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
                                                                  error:(NSError *__autoreleasing *)error
 {
-    (void)options;
     if (reflection) {
         *reflection = nil;
     }
     if (error) {
         *error = nil;
     }
+    const BOOL failOnMiss = ((options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0) ? YES : NO;
     PhxMTLRenderPipelineState *pso =
         [[PhxMTLRenderPipelineState alloc] initWithDevice:self
                                            meshDescriptor:descriptor
+                                        failOnArchiveMiss:failOnMiss
                                                     error:error];
-    if (pso && reflection && options != MTLPipelineOptionNone) {
+    if (pso && reflection &&
+        (options & ~MTLPipelineOptionFailOnBinaryArchiveMiss) != MTLPipelineOptionNone) {
         PhxMTLRenderPipelineReflection *r = [[PhxMTLRenderPipelineReflection alloc] init];
         r->_objectBindings = pso->_objFn ? [pso->_objFn phxArguments] : @[];
         r->_meshBindings = pso->_meshFn ? [pso->_meshFn phxArguments] : @[];

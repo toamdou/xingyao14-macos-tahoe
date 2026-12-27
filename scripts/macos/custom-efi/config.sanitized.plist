@@ -8,9 +8,9 @@
 		<array>
 			<dict>
 				<key>Comment</key>
-				<string>SSDT-CPUR.aml</string>
+				<string>SSDT-CPUR.aml (Disabled: Phoenix 7840HS defines _SB.PLTF.C000..C00F in BIOS SSDT2; B550/A520 SSDT-CPUR hangs LPC0 machines at PCI)</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>Path</key>
 				<string>SSDT-CPUR.aml</string>
 			</dict>
@@ -40,9 +40,9 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
-				<string>SSDT-ALS0.aml</string>
+				<string>SSDT-ALS0.aml (Disabled: optional dummy ambient light sensor; not required and not bundled)</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>Path</key>
 				<string>SSDT-ALS0.aml</string>
 			</dict>

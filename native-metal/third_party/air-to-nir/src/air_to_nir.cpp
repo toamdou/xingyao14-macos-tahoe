@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "air_to_nir_internal.hpp"
 #include "phx_metal/phx_icb_abi.h"
+#include "phx_metal/phx_rt_abi.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12538,6 +12539,48 @@ private:
         }
     }
 
+    bool ensure_module_initialized(const AirModule &target_mod,
+                                   const std::unordered_map<uint32_t, FuncConstBinding> *callee_fcs) {
+        if (!initialized_mods_.insert(&target_mod).second) {
+            return true;
+        }
+        const AirModule *saved_mod = cur_mod_;
+        const AirFunction *saved_fn = cur_fn_;
+        const auto *saved_fcs = cur_func_constants_;
+        const bool saved_init = in_static_init_;
+        cur_mod_ = &target_mod;
+        if (callee_fcs) {
+            cur_func_constants_ = callee_fcs;
+        }
+        in_static_init_ = true;
+        for (const auto &sfn : target_mod.functions) {
+            const bool is_ctor = (sfn.section == "air.static_init") || starts_with(sfn.name, "_GLOBAL__sub_I_");
+            if (!sfn.is_declaration && is_ctor && sfn.arg_value_ids.empty()) {
+                std::unordered_map<uint32_t, AirVal> init_vals;
+                AirVal init_ret;
+                if (!lower_function(sfn, init_vals, false, init_ret)) {
+                    in_static_init_ = saved_init;
+                    cur_mod_ = saved_mod;
+                    cur_fn_ = saved_fn;
+                    cur_func_constants_ = saved_fcs;
+                    return false;
+                }
+            }
+        }
+        in_static_init_ = saved_init;
+        collect_runtime_mutated_globals(target_mod);
+        for (const auto &kv : const_global_ptrs_) {
+            if (kv.first.first == &target_mod && kv.second.is_mutable_global && kv.second.local_var &&
+                runtime_mutated_globals_.count({&target_mod, kv.first.second})) {
+                const_global_shadow_.erase(kv.second.local_var);
+            }
+        }
+        cur_mod_ = saved_mod;
+        cur_fn_ = saved_fn;
+        cur_func_constants_ = saved_fcs;
+        return true;
+    }
+
     bool inline_call_target(const AirModule &target_mod,
                             const AirFunction &target_fn,
                             const std::vector<AirVal> &cargs,
@@ -12570,31 +12613,11 @@ private:
         }
 
         // Run any unexecuted air.static_init constructors in cross-module linked targets once.
-        if (initialized_mods_.insert(&target_mod).second) {
-            const bool saved_init = in_static_init_;
-            in_static_init_ = true;
-            for (const auto &sfn : target_mod.functions) {
-                const bool is_ctor = (sfn.section == "air.static_init") || starts_with(sfn.name, "_GLOBAL__sub_I_");
-                if (!sfn.is_declaration && is_ctor && sfn.arg_value_ids.empty()) {
-                    std::unordered_map<uint32_t, AirVal> init_vals;
-                    AirVal init_ret;
-                    if (!lower_function(sfn, init_vals, false, init_ret)) {
-                        in_static_init_ = saved_init;
-                        cur_mod_ = saved_mod;
-                        cur_fn_ = saved_fn;
-                        cur_func_constants_ = saved_fcs;
-                        return false;
-                    }
-                }
-            }
-            in_static_init_ = saved_init;
-            collect_runtime_mutated_globals(target_mod);
-            for (const auto &kv : const_global_ptrs_) {
-                if (kv.first.first == &target_mod && kv.second.is_mutable_global && kv.second.local_var &&
-                    runtime_mutated_globals_.count({&target_mod, kv.first.second})) {
-                    const_global_shadow_.erase(kv.second.local_var);
-                }
-            }
+        if (!ensure_module_initialized(target_mod, callee_fcs)) {
+            cur_mod_ = saved_mod;
+            cur_fn_ = saved_fn;
+            cur_func_constants_ = saved_fcs;
+            return false;
         }
 
         // If a stitch graph passed an aggregate struct where the callee ABI flattened struct fields,

@@ -3825,10 +3825,60 @@ static uint32_t phx_spi_col_fmt_for_pixel_format(MTLPixelFormat fmt)
     }
 }
 
+static NSArray<PhxMTLBinaryArchive *> *phx_filter_binary_archives(NSArray<id<MTLBinaryArchive>> *archives)
+{
+    if (!archives || archives.count == 0u) {
+        return nil;
+    }
+    NSMutableArray<PhxMTLBinaryArchive *> *out = nil;
+    for (id<MTLBinaryArchive> a in archives) {
+        if (![(id)a isKindOfClass:[PhxMTLBinaryArchive class]]) {
+            continue;
+        }
+        if (!out) {
+            out = [NSMutableArray array];
+        }
+        [out addObject:static_cast<PhxMTLBinaryArchive *>(a)];
+    }
+    return out ? [out copy] : nil;
+}
+
+static bool phx_archive_lookup_cb(void *ctx,
+                                  const char key_hex[65],
+                                  uint8_t **out_blob,
+                                  size_t *out_len)
+{
+    if (!ctx || !key_hex || !out_blob || !out_len) {
+        return false;
+    }
+    NSArray<PhxMTLBinaryArchive *> *arr = (__bridge NSArray<PhxMTLBinaryArchive *> *)ctx;
+    for (PhxMTLBinaryArchive *a in arr) {
+        if ([a phxLookupKey:key_hex outBlob:out_blob outLen:out_len]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void phx_archive_store_cb(void *ctx,
+                                 const char key_hex[65],
+                                 const uint8_t *blob,
+                                 size_t len)
+{
+    if (!ctx || !key_hex || !blob || len == 0u) {
+        return;
+    }
+    PhxMTLBinaryArchive *a = (__bridge PhxMTLBinaryArchive *)ctx;
+    [a phxStoreKey:key_hex blob:blob len:len];
+}
+
 static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
                                         PhxMTLFunction *fn,
                                         NSArray<PhxMTLFunction *> *linkedFns,
                                         NSArray<NSData *> *extraMtlbs,
+                                        NSArray<PhxMTLBinaryArchive *> *binaryArchives,
+                                        PhxMTLBinaryArchive *storeArchive,
+                                        BOOL failOnArchiveMiss,
                                         uint32_t wgx,
                                         uint32_t wgy,
                                         uint32_t wgz,
@@ -3892,6 +3942,15 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
     opts.num_func_consts = funcConsts.size();
     opts.linked_funcs = linkedArr.empty() ? nullptr : linkedArr.data();
     opts.num_linked_funcs = linkedArr.size();
+    if (binaryArchives && binaryArchives.count > 0u) {
+        opts.archive_lookup = phx_archive_lookup_cb;
+        opts.archive_lookup_ctx = (__bridge void *)binaryArchives;
+    }
+    if (storeArchive) {
+        opts.archive_store = phx_archive_store_cb;
+        opts.archive_store_ctx = (__bridge void *)storeArchive;
+    }
+    opts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
     const uint8_t *mtlbBytes = static_cast<const uint8_t *>(fn->_library->_mtlbData.bytes);
     const size_t mtlbLen = fn->_library->_mtlbData.length;
@@ -3930,17 +3989,19 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
     /* GFX11 SQ prefetches ahead of PC across 64 B cache lines (Mesa ac_align_shader_binary_for_prefetch).
      * Reserve +512 B zero-filled tail padding via phx_alloc_isa_for_device so SQ prefetch
      * never crosses into an unmapped page (e.g. 24,532 B shaders sitting 44 B shy of 24 KiB). */
-    if (!phx_alloc_isa_for_device(device,
-                                  outCompiled->code,
-                                  outCompiled->code_dw,
-                                  @"Compute pipeline",
-                                  214,
-                                  215,
-                                  outIsaAlloc,
-                                  outTimeoutGen,
-                                  err)) {
-        phx_compiled_shader_free(outCompiled);
-        return NO;
+    if (outIsaAlloc && outTimeoutGen) {
+        if (!phx_alloc_isa_for_device(device,
+                                      outCompiled->code,
+                                      outCompiled->code_dw,
+                                      @"Compute pipeline",
+                                      214,
+                                      215,
+                                      outIsaAlloc,
+                                      outTimeoutGen,
+                                      err)) {
+            phx_compiled_shader_free(outCompiled);
+            return NO;
+        }
     }
     return YES;
 }
@@ -3954,6 +4015,8 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
                       function:(PhxMTLFunction *)fn
                linkedFunctions:(NSArray<PhxMTLFunction *> *)linkedFns
                     extraMtlbs:(NSArray<NSData *> *)extraMtlbs
+                binaryArchives:(NSArray<id<MTLBinaryArchive>> *)binaryArchives
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
                          error:(NSError *__autoreleasing *)err
 {
     if (err) {
@@ -3984,6 +4047,7 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
     _function = fn;
     _linkedFunctions = [linkedFns copy];
     _extraMtlbs = [extraMtlbs copy];
+    _binaryArchives = phx_filter_binary_archives(binaryArchives);
     _wgVariants = [NSMutableDictionary dictionary];
     _maxTotalThreadsPerTG = 1024u;
 
@@ -3995,6 +4059,7 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
         preZ = reqd[2];
     }
     if (!phx_compile_compute_variant(device, fn, _linkedFunctions, _extraMtlbs,
+                                     _binaryArchives, nil, failOnArchiveMiss,
                                      preX, preY, preZ,
                                      &_compiled, &_isaAlloc, &_isaTimeoutGen, err)) {
         return nil;
@@ -4004,6 +4069,21 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
     _primaryWG[2] = preZ;
     _gpuHandle = [_device phxRegisterGpuHandleForObject:self];
     return self;
+}
+
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                      function:(PhxMTLFunction *)fn
+               linkedFunctions:(NSArray<PhxMTLFunction *> *)linkedFns
+                    extraMtlbs:(NSArray<NSData *> *)extraMtlbs
+                         error:(NSError *__autoreleasing *)err
+{
+    return [self initWithDevice:device
+                       function:fn
+                linkedFunctions:linkedFns
+                     extraMtlbs:extraMtlbs
+                 binaryArchives:nil
+              failOnArchiveMiss:NO
+                          error:err];
 }
 
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
@@ -4061,6 +4141,7 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
         PhxComputeWGVariant *var = [[PhxComputeWGVariant alloc] init];
         var->_device = _device;
         if (!phx_compile_compute_variant(_device, _function, _linkedFunctions, _extraMtlbs,
+                                         _binaryArchives, nil, NO,
                                          wgx, wgy, wgz,
                                          &var->_compiled, &var->_isaAlloc, &var->_isaTimeoutGen, err)) {
             return NO;
@@ -4139,10 +4220,12 @@ static BOOL phx_compile_compute_variant(PhxMTLDevice *device,
 - (nullable id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
 {
     if (!function) return nil;
+    NSString *nm = function.name;
+    const uint32_t fid = phx_rt_fn_name_id(nm ? nm.UTF8String : nullptr);
     return [[PhxMTLFunctionHandle alloc] initWithDevice:_device
-                                                   name:function.name
+                                                   name:nm
                                            functionType:function.functionType
-                                                  index:0u];
+                                                  index:fid];
 }
 
 - (nullable id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)descriptor
@@ -4157,6 +4240,9 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
                                        PhxMTLFunction *fn,
                                        NSArray<PhxMTLFunction *> *linkedFns,
                                        NSArray<NSData *> *extraMtlbs,
+                                       NSArray<PhxMTLBinaryArchive *> *binaryArchives,
+                                       PhxMTLBinaryArchive *storeArchive,
+                                       BOOL failOnArchiveMiss,
                                        uint32_t wgx,
                                        uint32_t wgy,
                                        uint32_t wgz,
@@ -4190,6 +4276,15 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
     opts.num_func_consts = funcConsts.size();
     opts.linked_funcs = linkPack.ptrs.empty() ? nullptr : linkPack.ptrs.data();
     opts.num_linked_funcs = linkPack.ptrs.size();
+    if (binaryArchives && binaryArchives.count > 0u) {
+        opts.archive_lookup = phx_archive_lookup_cb;
+        opts.archive_lookup_ctx = (__bridge void *)binaryArchives;
+    }
+    if (storeArchive) {
+        opts.archive_store = phx_archive_store_cb;
+        opts.archive_store_ctx = (__bridge void *)storeArchive;
+    }
+    opts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
     const uint8_t *mtlbBytes = static_cast<const uint8_t *>(fn->_library->_mtlbData.bytes);
     const size_t mtlbLen = fn->_library->_mtlbData.length;
@@ -4214,11 +4309,13 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         phx_compiled_shader_free(outCompiled);
         return NO;
     }
-    if (!phx_alloc_isa_for_device(device, outCompiled->code, outCompiled->code_dw,
-                                  @"Mesh pipeline Object", 343, 344,
-                                  outIsaAlloc, outTimeoutGen, err)) {
-        phx_compiled_shader_free(outCompiled);
-        return NO;
+    if (outIsaAlloc && outTimeoutGen) {
+        if (!phx_alloc_isa_for_device(device, outCompiled->code, outCompiled->code_dw,
+                                      @"Mesh pipeline Object", 343, 344,
+                                      outIsaAlloc, outTimeoutGen, err)) {
+            phx_compiled_shader_free(outCompiled);
+            return NO;
+        }
     }
     return YES;
 }
@@ -4250,6 +4347,14 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
 
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                     descriptor:(MTLRenderPipelineDescriptor *)desc
+                         error:(NSError *__autoreleasing *)err
+{
+    return [self initWithDevice:device descriptor:desc failOnArchiveMiss:NO error:err];
+}
+
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                    descriptor:(MTLRenderPipelineDescriptor *)desc
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
                          error:(NSError *__autoreleasing *)err
 {
     if (err) {
@@ -4465,6 +4570,7 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
     _tessOutputWindingOrder = desc.tessellationOutputWindingOrder;
     _vsExtraMtlbs = phx_collect_dynlib_mtlbs(desc.vertexPreloadedLibraries);
     _vsLinkedFns = phx_extract_linked_fns(desc.vertexLinkedFunctions);
+    _binaryArchives = phx_filter_binary_archives(desc.binaryArchives);
     NSArray<NSData *> *psExtraMtlbs = phx_collect_dynlib_mtlbs(desc.fragmentPreloadedLibraries);
     NSArray<PhxMTLFunction *> *psLinkedFns = phx_extract_linked_fns(desc.fragmentLinkedFunctions);
     _vsVariants = [NSMutableDictionary dictionary];
@@ -4499,6 +4605,11 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
     vsOpts.num_linked_funcs = static_cast<uint32_t>(vsLinkPack.ptrs.size());
     vsOpts.capture_disasm = false;
     vsOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+    if (_binaryArchives && _binaryArchives.count > 0u) {
+        vsOpts.archive_lookup = phx_archive_lookup_cb;
+        vsOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+    }
+    vsOpts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
     int rc = phx_compile_metallib_vertex_v5(vsBytes, vsLen, vsName, &vsOpts, &_vs);
     if (rc != 0 || !_vs.code || _vs.code_dw == 0u) {
@@ -4554,6 +4665,11 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         psOpts.a8_mrt_mask = 0u;
         psOpts.capture_disasm = false;
         psOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (_binaryArchives && _binaryArchives.count > 0u) {
+            psOpts.archive_lookup = phx_archive_lookup_cb;
+            psOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+        }
+        psOpts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
         rc = phx_compile_metallib_fragment_v6(psBytes, psLen, psName, &psOpts, &_ps);
     }
@@ -4650,6 +4766,10 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         vsOpts.num_linked_funcs = static_cast<uint32_t>(vsLinkPack.ptrs.size());
         vsOpts.capture_disasm = false;
         vsOpts.cache_dir = _device->_cacheDir ? _device->_cacheDir.UTF8String : nullptr;
+        if (_binaryArchives && _binaryArchives.count > 0u) {
+            vsOpts.archive_lookup = phx_archive_lookup_cb;
+            vsOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+        }
 
         const int rc = phx_compile_metallib_vertex_v5(vsBytes, vsLen, vsName, &vsOpts, &var->_vs);
         if (rc != 0 || !var->_vs.code || var->_vs.code_dw == 0u) {
@@ -4691,6 +4811,14 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
 
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                 meshDescriptor:(MTLMeshRenderPipelineDescriptor *)desc
+                         error:(NSError *__autoreleasing *)err
+{
+    return [self initWithDevice:device meshDescriptor:desc failOnArchiveMiss:NO error:err];
+}
+
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                meshDescriptor:(MTLMeshRenderPipelineDescriptor *)desc
+             failOnArchiveMiss:(BOOL)failOnArchiveMiss
                          error:(NSError *__autoreleasing *)err
 {
     if (err) *err = nil;
@@ -4850,6 +4978,9 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
     _objWgVariants = [NSMutableDictionary dictionary];
     _meshWgVariants = [NSMutableDictionary dictionary];
     _vsVariants = [NSMutableDictionary dictionary];
+    if ([desc respondsToSelector:@selector(binaryArchives)]) {
+        _binaryArchives = phx_filter_binary_archives(desc.binaryArchives);
+    }
 
     /* Extract optional linked functions / preloaded libraries if present on macOS 14+ SDK. */
     if ([desc respondsToSelector:@selector(objectLinkedFunctions)]) {
@@ -4872,6 +5003,7 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         _objPrimaryWG[1] = 1u;
         _objPrimaryWG[2] = 1u;
         if (!phx_compile_object_variant(device, _objFn, _objLinkedFns, _objExtraMtlbs,
+                                        _binaryArchives, nil, failOnArchiveMiss,
                                         _objPrimaryWG[0], _objPrimaryWG[1], _objPrimaryWG[2],
                                         &_obj, &_objAlloc, &_objTimeoutGen, err)) {
             return nil;
@@ -4907,6 +5039,12 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
     msOpts.linked_funcs = msLinkPack.ptrs.empty() ? nullptr : msLinkPack.ptrs.data();
     msOpts.num_linked_funcs = static_cast<uint32_t>(msLinkPack.ptrs.size());
     msOpts.capture_disasm = false;
+    msOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+    if (_binaryArchives && _binaryArchives.count > 0u) {
+        msOpts.archive_lookup = phx_archive_lookup_cb;
+        msOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+    }
+    msOpts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
     int rc = phx_compile_metallib_mesh(msBytes, msLen, msName, &msOpts, &_vs);
     if (rc != 0 || !_vs.code || _vs.code_dw == 0u) {
@@ -4959,6 +5097,11 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         psOpts.a8_mrt_mask = 0u;
         psOpts.capture_disasm = false;
         psOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (_binaryArchives && _binaryArchives.count > 0u) {
+            psOpts.archive_lookup = phx_archive_lookup_cb;
+            psOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+        }
+        psOpts.fail_on_archive_miss = failOnArchiveMiss ? true : false;
 
         rc = phx_compile_metallib_fragment_v6(psBytes, psLen, psName, &psOpts, &_ps);
     }
@@ -5041,6 +5184,11 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         msOpts.linked_funcs = msLinkPack.ptrs.empty() ? nullptr : msLinkPack.ptrs.data();
         msOpts.num_linked_funcs = static_cast<uint32_t>(msLinkPack.ptrs.size());
         msOpts.capture_disasm = false;
+        msOpts.cache_dir = _device->_cacheDir ? _device->_cacheDir.UTF8String : nullptr;
+        if (_binaryArchives && _binaryArchives.count > 0u) {
+            msOpts.archive_lookup = phx_archive_lookup_cb;
+            msOpts.archive_lookup_ctx = (__bridge void *)_binaryArchives;
+        }
 
         const uint8_t *msBytes = static_cast<const uint8_t *>(_meshFn->_library->_mtlbData.bytes);
         const size_t msLen = _meshFn->_library->_mtlbData.length;
@@ -5108,6 +5256,7 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
         PhxComputeWGVariant *var = [[PhxComputeWGVariant alloc] init];
         var->_device = _device;
         if (!phx_compile_object_variant(_device, _objFn, _objLinkedFns, _objExtraMtlbs,
+                                        _binaryArchives, nil, NO,
                                         wgx, wgy, wgz,
                                         &var->_compiled, &var->_isaAlloc, &var->_isaTimeoutGen, err)) {
             return NO;
@@ -5197,10 +5346,12 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
 {
     (void)stage;
     if (!function) return nil;
+    NSString *nm = function.name;
+    const uint32_t fid = phx_rt_fn_name_id(nm ? nm.UTF8String : nullptr);
     return [[PhxMTLFunctionHandle alloc] initWithDevice:_device
-                                                   name:function.name
+                                                   name:nm
                                            functionType:function.functionType
-                                                  index:0u];
+                                                  index:fid];
 }
 
 - (nullable id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)descriptor
@@ -5211,5 +5362,536 @@ static BOOL phx_compile_object_variant(PhxMTLDevice *device,
 }
 
 @end
+
+/* ==========================================================================
+ * M10B: PhxMTLBinaryArchive pipeline/function compilation helpers
+ * ========================================================================== */
+BOOL phx_archive_add_compute_pipeline(PhxMTLDevice *device,
+                                      MTLComputePipelineDescriptor *desc,
+                                      PhxMTLBinaryArchive *target,
+                                      NSError *__autoreleasing *err)
+{
+    if (err) *err = nil;
+    if (!device || !device->_dev || !device->_compiler || !desc || !desc.computeFunction || !target) {
+        if (err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addComputePipelineFunctions: invalid descriptor"}];
+        }
+        return NO;
+    }
+    desc = [desc copy];
+    PhxMTLFunction *resolvedFn = phx_resolve_gl_function(device, desc.computeFunction, err);
+    if (!resolvedFn || !resolvedFn->_library || !resolvedFn->_library->_mtlbData || !resolvedFn->_name) {
+        if (err && !*err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addComputePipelineFunctions: invalid computeFunction"}];
+        }
+        return NO;
+    }
+    NSArray<PhxMTLFunction *> *linkedFns = phx_extract_linked_fns(desc.linkedFunctions);
+    NSMutableArray<NSData *> *extraMtlbs = nil;
+    NSArray<NSData *> *preloaded = phx_collect_dynlib_mtlbs(desc.preloadedLibraries);
+    if (preloaded.count > 0u) extraMtlbs = [preloaded mutableCopy];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<NSData *> *inserted = phx_collect_dynlib_mtlbs(desc.insertLibraries);
+#pragma clang diagnostic pop
+    if (inserted.count > 0u) {
+        if (!extraMtlbs) extraMtlbs = [NSMutableArray array];
+        for (NSData *d in inserted) {
+            bool dup = false;
+            for (NSData *ex in extraMtlbs) {
+                if (ex == d || (ex.length == d.length && [ex isEqualToData:d])) { dup = true; break; }
+            }
+            if (!dup) [extraMtlbs addObject:d];
+        }
+    }
+    NSArray<PhxMTLBinaryArchive *> *lookupArchives = phx_filter_binary_archives(desc.binaryArchives);
+
+    uint32_t preX = 32u, preY = 1u, preZ = 1u;
+    uint32_t reqd[3] = {};
+    if (phx_extract_reqd_workgroup_size(resolvedFn, reqd)) {
+        preX = reqd[0]; preY = reqd[1]; preZ = reqd[2];
+    }
+    phx_compiled_shader_t compiled{};
+    BOOL ok = phx_compile_compute_variant(device, resolvedFn, linkedFns, extraMtlbs,
+                                          lookupArchives, target, NO,
+                                          preX, preY, preZ,
+                                          &compiled, nullptr, nullptr, err);
+    phx_compiled_shader_free(&compiled);
+    return ok;
+}
+
+BOOL phx_archive_add_render_pipeline(PhxMTLDevice *device,
+                                     MTLRenderPipelineDescriptor *desc,
+                                     PhxMTLBinaryArchive *target,
+                                     NSError *__autoreleasing *err)
+{
+    if (err) *err = nil;
+    if (!device || !device->_dev || !desc || !desc.vertexFunction || !target) {
+        if (err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addRenderPipelineFunctions: invalid descriptor"}];
+        }
+        return NO;
+    }
+    desc = [desc copy];
+    const NSUInteger rawSamples = desc.rasterSampleCount ? desc.rasterSampleCount : 1u;
+    if (rawSamples != 1u && rawSamples != 2u && rawSamples != 4u && rawSamples != 8u) {
+        if (err) *err = phx_mtl_make_error(@"addRenderPipelineFunctions: unsupported rasterSampleCount", 323);
+        return NO;
+    }
+    uint32_t primaryNumVerts = 3u;
+    switch (desc.inputPrimitiveTopology) {
+    case MTLPrimitiveTopologyClassPoint: primaryNumVerts = 1u; break;
+    case MTLPrimitiveTopologyClassLine: primaryNumVerts = 2u; break;
+    case MTLPrimitiveTopologyClassTriangle:
+    case MTLPrimitiveTopologyClassUnspecified: primaryNumVerts = 3u; break;
+    default:
+        if (err) *err = phx_mtl_make_error(@"addRenderPipelineFunctions: unsupported topology", 324);
+        return NO;
+    }
+    PhxMTLFunction *vsFn = phx_resolve_gl_function(device, desc.vertexFunction, err);
+    if (!vsFn || !vsFn->_library || !vsFn->_library->_mtlbData || !vsFn->_name) {
+        if (err && !*err) *err = phx_mtl_make_error(@"addRenderPipelineFunctions: invalid vertexFunction", 301);
+        return NO;
+    }
+    const bool useNullPs = (desc.fragmentFunction == nil);
+    PhxMTLFunction *psFn = useNullPs ? nil : phx_resolve_gl_function(device, desc.fragmentFunction, err);
+    if (!useNullPs && (!psFn || !psFn->_library || !psFn->_library->_mtlbData || !psFn->_name)) {
+        if (err && !*err) *err = phx_mtl_make_error(@"addRenderPipelineFunctions: invalid fragmentFunction", 302);
+        return NO;
+    }
+
+    uint32_t mrtColFmts[8] = {};
+    uint32_t numColorAttachments = 0u;
+    bool dualSrcBlend = false;
+    for (NSUInteger i = 0u; i < 8u; ++i) {
+        MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[i];
+        if (!att) continue;
+        if (att.blendingEnabled && i == 0u &&
+            (phx_blend_factor_is_src1(att.sourceRGBBlendFactor) ||
+             phx_blend_factor_is_src1(att.destinationRGBBlendFactor) ||
+             phx_blend_factor_is_src1(att.sourceAlphaBlendFactor) ||
+             phx_blend_factor_is_src1(att.destinationAlphaBlendFactor))) {
+            dualSrcBlend = true;
+        }
+        if (att.pixelFormat != MTLPixelFormatInvalid) {
+            mrtColFmts[i] = phx_spi_col_fmt_for_pixel_format(att.pixelFormat);
+            numColorAttachments = static_cast<uint32_t>(i + 1u);
+        }
+    }
+    if (dualSrcBlend && numColorAttachments >= 1u) {
+        mrtColFmts[1] = mrtColFmts[0];
+    }
+
+    phx_vertex_input_desc_t vtxDesc{};
+    bool hasVtxDesc = false;
+    if (!phx_build_vertex_input_desc(desc.vertexDescriptor, &vtxDesc, &hasVtxDesc, err)) {
+        return NO;
+    }
+
+    NSArray<PhxMTLBinaryArchive *> *lookupArchives = phx_filter_binary_archives(desc.binaryArchives);
+    NSArray<NSData *> *vsExtraMtlbs = phx_collect_dynlib_mtlbs(desc.vertexPreloadedLibraries);
+    NSArray<PhxMTLFunction *> *vsLinkedFns = phx_extract_linked_fns(desc.vertexLinkedFunctions);
+    std::vector<phx_func_const_t> vsConsts;
+    phx_collect_func_consts(vsFn, vsConsts);
+    std::vector<const uint8_t *> vsExtraPtrs;
+    std::vector<size_t> vsExtraLens;
+    phx_collect_extra_mtlbs(vsExtraMtlbs, vsExtraPtrs, vsExtraLens);
+    PhxLinkedFuncPack vsLinkPack;
+    vsLinkPack.populate(vsLinkedFns);
+
+    phx_vs_compile_opts_t vsOpts{};
+    vsOpts.vtx_desc = hasVtxDesc ? &vtxDesc : nullptr;
+    vsOpts.func_consts = vsConsts.empty() ? nullptr : vsConsts.data();
+    vsOpts.num_func_consts = static_cast<uint32_t>(vsConsts.size());
+    vsOpts.num_verts_per_prim = primaryNumVerts;
+    vsOpts.extra_mtlbs = vsExtraPtrs.empty() ? nullptr : vsExtraPtrs.data();
+    vsOpts.extra_mtlb_lens = vsExtraLens.empty() ? nullptr : vsExtraLens.data();
+    vsOpts.num_extra_mtlbs = static_cast<uint32_t>(vsExtraPtrs.size());
+    vsOpts.linked_funcs = vsLinkPack.ptrs.empty() ? nullptr : vsLinkPack.ptrs.data();
+    vsOpts.num_linked_funcs = static_cast<uint32_t>(vsLinkPack.ptrs.size());
+    vsOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+    if (lookupArchives && lookupArchives.count > 0u) {
+        vsOpts.archive_lookup = phx_archive_lookup_cb;
+        vsOpts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+    }
+    vsOpts.archive_store = phx_archive_store_cb;
+    vsOpts.archive_store_ctx = (__bridge void *)target;
+
+    phx_compiled_vs_t vs{};
+    int rc = phx_compile_metallib_vertex_v5(
+        static_cast<const uint8_t *>(vsFn->_library->_mtlbData.bytes),
+        vsFn->_library->_mtlbData.length, vsFn->_name.UTF8String, &vsOpts, &vs);
+    if (rc != 0 || !vs.code || vs.code_dw == 0u) {
+        if (err) {
+            NSString *msg = (vs.error_msg[0] != '\0')
+                                ? [NSString stringWithUTF8String:vs.error_msg]
+                                : [NSString stringWithFormat:@"Vertex shader compile failed (rc=%d)", rc];
+            *err = phx_mtl_make_error(msg, 305);
+        }
+        phx_compiled_vs_free(&vs);
+        return NO;
+    }
+
+    if (!useNullPs) {
+        NSArray<NSData *> *psExtraMtlbs = phx_collect_dynlib_mtlbs(desc.fragmentPreloadedLibraries);
+        NSArray<PhxMTLFunction *> *psLinkedFns = phx_extract_linked_fns(desc.fragmentLinkedFunctions);
+        std::vector<phx_func_const_t> psConsts;
+        phx_collect_func_consts(psFn, psConsts);
+        std::vector<const uint8_t *> psExtraPtrs;
+        std::vector<size_t> psExtraLens;
+        phx_collect_extra_mtlbs(psExtraMtlbs, psExtraPtrs, psExtraLens);
+        PhxLinkedFuncPack psLinkPack;
+        psLinkPack.populate(psLinkedFns);
+
+        phx_ps_compile_opts_t psOpts{};
+        psOpts.vs_param_slots = vs.param_slots;
+        psOpts.vs_param_names = vs.param_names;
+        psOpts.num_vs_params = vs.num_param_exports;
+        psOpts.func_consts = psConsts.empty() ? nullptr : psConsts.data();
+        psOpts.num_func_consts = static_cast<uint32_t>(psConsts.size());
+        psOpts.mrt_col_fmts = mrtColFmts;
+        psOpts.sample_count = static_cast<uint32_t>(rawSamples);
+        psOpts.extra_mtlbs = psExtraPtrs.empty() ? nullptr : psExtraPtrs.data();
+        psOpts.extra_mtlb_lens = psExtraLens.empty() ? nullptr : psExtraLens.data();
+        psOpts.num_extra_mtlbs = static_cast<uint32_t>(psExtraPtrs.size());
+        psOpts.linked_funcs = psLinkPack.ptrs.empty() ? nullptr : psLinkPack.ptrs.data();
+        psOpts.num_linked_funcs = static_cast<uint32_t>(psLinkPack.ptrs.size());
+        psOpts.dual_src_blend = dualSrcBlend;
+        psOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (lookupArchives && lookupArchives.count > 0u) {
+            psOpts.archive_lookup = phx_archive_lookup_cb;
+            psOpts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+        }
+        psOpts.archive_store = phx_archive_store_cb;
+        psOpts.archive_store_ctx = (__bridge void *)target;
+
+        phx_compiled_ps_t ps{};
+        rc = phx_compile_metallib_fragment_v6(
+            static_cast<const uint8_t *>(psFn->_library->_mtlbData.bytes),
+            psFn->_library->_mtlbData.length, psFn->_name.UTF8String, &psOpts, &ps);
+        const BOOL psOk = (rc == 0 && ps.code && ps.code_dw > 0u);
+        if (!psOk && err) {
+            NSString *msg = (ps.error_msg[0] != '\0')
+                                ? [NSString stringWithUTF8String:ps.error_msg]
+                                : [NSString stringWithFormat:@"Fragment shader compile failed (rc=%d)", rc];
+            *err = phx_mtl_make_error(msg, 307);
+        }
+        phx_compiled_ps_free(&ps);
+        phx_compiled_vs_free(&vs);
+        return psOk;
+    }
+
+    phx_compiled_vs_free(&vs);
+    return YES;
+}
+
+BOOL phx_archive_add_mesh_pipeline(PhxMTLDevice *device,
+                                   MTLMeshRenderPipelineDescriptor *desc,
+                                   PhxMTLBinaryArchive *target,
+                                   NSError *__autoreleasing *err)
+{
+    if (err) *err = nil;
+    if (!device || !device->_dev || !desc || !desc.meshFunction || !target) {
+        if (err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addMeshRenderPipelineFunctions: invalid descriptor"}];
+        }
+        return NO;
+    }
+    desc = [desc copy];
+    const NSUInteger rawSamples = desc.rasterSampleCount ? desc.rasterSampleCount : 1u;
+    PhxMTLFunction *meshFn = phx_resolve_gl_function(device, desc.meshFunction, err);
+    if (!meshFn || !meshFn->_library || !meshFn->_library->_mtlbData || !meshFn->_name) {
+        if (err && !*err) *err = phx_mtl_make_error(@"addMeshRenderPipelineFunctions: invalid meshFunction", 352);
+        return NO;
+    }
+    PhxMTLFunction *objFn = desc.objectFunction ? phx_resolve_gl_function(device, desc.objectFunction, err) : nil;
+    if (desc.objectFunction && (!objFn || !objFn->_library || !objFn->_library->_mtlbData || !objFn->_name)) {
+        if (err && !*err) *err = phx_mtl_make_error(@"addMeshRenderPipelineFunctions: invalid objectFunction", 353);
+        return NO;
+    }
+    const bool useNullPs = (desc.fragmentFunction == nil);
+    PhxMTLFunction *psFn = useNullPs ? nil : phx_resolve_gl_function(device, desc.fragmentFunction, err);
+    if (!useNullPs && (!psFn || !psFn->_library || !psFn->_library->_mtlbData || !psFn->_name)) {
+        if (err && !*err) *err = phx_mtl_make_error(@"addMeshRenderPipelineFunctions: invalid fragmentFunction", 354);
+        return NO;
+    }
+
+    uint32_t mrtColFmts[8] = {};
+    uint32_t numColorAttachments = 0u;
+    bool dualSrcBlend = false;
+    for (NSUInteger i = 0u; i < 8u; ++i) {
+        MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[i];
+        if (!att) continue;
+        if (att.blendingEnabled && i == 0u &&
+            (phx_blend_factor_is_src1(att.sourceRGBBlendFactor) ||
+             phx_blend_factor_is_src1(att.destinationRGBBlendFactor) ||
+             phx_blend_factor_is_src1(att.sourceAlphaBlendFactor) ||
+             phx_blend_factor_is_src1(att.destinationAlphaBlendFactor))) {
+            dualSrcBlend = true;
+        }
+        if (att.pixelFormat != MTLPixelFormatInvalid) {
+            mrtColFmts[i] = phx_spi_col_fmt_for_pixel_format(att.pixelFormat);
+            numColorAttachments = static_cast<uint32_t>(i + 1u);
+        }
+    }
+    if (dualSrcBlend && numColorAttachments >= 1u) {
+        mrtColFmts[1] = mrtColFmts[0];
+    }
+
+    NSArray<PhxMTLBinaryArchive *> *lookupArchives = nil;
+    if ([desc respondsToSelector:@selector(binaryArchives)]) {
+        lookupArchives = phx_filter_binary_archives(desc.binaryArchives);
+    }
+    NSArray<PhxMTLFunction *> *objLinked = nil;
+    NSArray<PhxMTLFunction *> *msLinked = nil;
+    NSArray<PhxMTLFunction *> *psLinked = nil;
+    if ([desc respondsToSelector:@selector(objectLinkedFunctions)]) {
+        objLinked = phx_extract_linked_fns(static_cast<MTLLinkedFunctions *>([desc performSelector:@selector(objectLinkedFunctions)]));
+    }
+    if ([desc respondsToSelector:@selector(meshLinkedFunctions)]) {
+        msLinked = phx_extract_linked_fns(static_cast<MTLLinkedFunctions *>([desc performSelector:@selector(meshLinkedFunctions)]));
+    }
+    if ([desc respondsToSelector:@selector(fragmentLinkedFunctions)]) {
+        psLinked = phx_extract_linked_fns(static_cast<MTLLinkedFunctions *>([desc performSelector:@selector(fragmentLinkedFunctions)]));
+    }
+
+    if (objFn) {
+        phx_compiled_shader_t obj{};
+        BOOL ok = phx_compile_object_variant(device, objFn, objLinked, nil,
+                                             lookupArchives, target, NO,
+                                             32u, 1u, 1u, &obj, nullptr, nullptr, err);
+        phx_compiled_shader_free(&obj);
+        if (!ok) return NO;
+    }
+
+    const NSUInteger maxMeshTG = desc.maxTotalThreadsPerMeshThreadgroup
+                                     ? std::min<NSUInteger>(desc.maxTotalThreadsPerMeshThreadgroup, 256u)
+                                     : 256u;
+    const uint32_t initMeshWgX = static_cast<uint32_t>(
+        std::min<NSUInteger>(32u, std::max<NSUInteger>(1u, maxMeshTG)));
+    std::vector<phx_func_const_t> msConsts;
+    phx_collect_func_consts(meshFn, msConsts);
+    PhxLinkedFuncPack msLinkPack;
+    msLinkPack.populate(msLinked);
+
+    phx_mesh_compile_opts_t msOpts{};
+    msOpts.workgroup_size[0] = initMeshWgX;
+    msOpts.workgroup_size[1] = 1u;
+    msOpts.workgroup_size[2] = 1u;
+    msOpts.func_consts = msConsts.empty() ? nullptr : msConsts.data();
+    msOpts.num_func_consts = static_cast<uint32_t>(msConsts.size());
+    msOpts.linked_funcs = msLinkPack.ptrs.empty() ? nullptr : msLinkPack.ptrs.data();
+    msOpts.num_linked_funcs = static_cast<uint32_t>(msLinkPack.ptrs.size());
+    msOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+    if (lookupArchives && lookupArchives.count > 0u) {
+        msOpts.archive_lookup = phx_archive_lookup_cb;
+        msOpts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+    }
+    msOpts.archive_store = phx_archive_store_cb;
+    msOpts.archive_store_ctx = (__bridge void *)target;
+
+    phx_compiled_vs_t ms{};
+    int rc = phx_compile_metallib_mesh(
+        static_cast<const uint8_t *>(meshFn->_library->_mtlbData.bytes),
+        meshFn->_library->_mtlbData.length, meshFn->_name.UTF8String, &msOpts, &ms);
+    if (rc != 0 || !ms.code || ms.code_dw == 0u) {
+        if (err) {
+            NSString *msg = (ms.error_msg[0] != '\0')
+                                ? [NSString stringWithUTF8String:ms.error_msg]
+                                : [NSString stringWithFormat:@"Mesh shader compile failed (rc=%d)", rc];
+            *err = phx_mtl_make_error(msg, 360);
+        }
+        phx_compiled_vs_free(&ms);
+        return NO;
+    }
+
+    if (!useNullPs) {
+        std::vector<phx_func_const_t> psConsts;
+        phx_collect_func_consts(psFn, psConsts);
+        PhxLinkedFuncPack psLinkPack;
+        psLinkPack.populate(psLinked);
+
+        phx_ps_compile_opts_t psOpts{};
+        psOpts.vs_param_slots = ms.param_slots;
+        psOpts.vs_param_names = ms.param_names;
+        psOpts.num_vs_params = ms.num_param_exports;
+        psOpts.vs_param_prim_mask = ms.param_prim_mask;
+        psOpts.func_consts = psConsts.empty() ? nullptr : psConsts.data();
+        psOpts.num_func_consts = static_cast<uint32_t>(psConsts.size());
+        psOpts.mrt_col_fmts = mrtColFmts;
+        psOpts.sample_count = static_cast<uint32_t>(rawSamples);
+        psOpts.linked_funcs = psLinkPack.ptrs.empty() ? nullptr : psLinkPack.ptrs.data();
+        psOpts.num_linked_funcs = static_cast<uint32_t>(psLinkPack.ptrs.size());
+        psOpts.dual_src_blend = dualSrcBlend;
+        psOpts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (lookupArchives && lookupArchives.count > 0u) {
+            psOpts.archive_lookup = phx_archive_lookup_cb;
+            psOpts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+        }
+        psOpts.archive_store = phx_archive_store_cb;
+        psOpts.archive_store_ctx = (__bridge void *)target;
+
+        phx_compiled_ps_t ps{};
+        rc = phx_compile_metallib_fragment_v6(
+            static_cast<const uint8_t *>(psFn->_library->_mtlbData.bytes),
+            psFn->_library->_mtlbData.length, psFn->_name.UTF8String, &psOpts, &ps);
+        const BOOL psOk = (rc == 0 && ps.code && ps.code_dw > 0u);
+        if (!psOk && err) {
+            NSString *msg = (ps.error_msg[0] != '\0')
+                                ? [NSString stringWithUTF8String:ps.error_msg]
+                                : [NSString stringWithFormat:@"Mesh pipeline PS compile failed (rc=%d)", rc];
+            *err = phx_mtl_make_error(msg, 362);
+        }
+        phx_compiled_ps_free(&ps);
+        phx_compiled_vs_free(&ms);
+        return psOk;
+    }
+
+    phx_compiled_vs_free(&ms);
+    return YES;
+}
+
+BOOL phx_archive_add_function(PhxMTLDevice *device,
+                              MTLFunctionDescriptor *desc,
+                              id<MTLLibrary> library,
+                              PhxMTLBinaryArchive *target,
+                              NSError *__autoreleasing *err)
+{
+    if (err) *err = nil;
+    if (!device || !device->_dev || !desc || !library || !target) {
+        if (err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addFunctionWithDescriptor: invalid arguments"}];
+        }
+        return NO;
+    }
+    id<MTLFunction> fn = [library newFunctionWithDescriptor:desc error:err];
+    if (!fn) {
+        return NO;
+    }
+    PhxMTLFunction *pfn = phx_resolve_gl_function(device, fn, err);
+    if (!pfn || !pfn->_library || !pfn->_library->_mtlbData || !pfn->_name) {
+        if (err && !*err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"addFunctionWithDescriptor: invalid function"}];
+        }
+        return NO;
+    }
+    NSArray<PhxMTLBinaryArchive *> *lookupArchives = nil;
+    if ([desc respondsToSelector:@selector(binaryArchives)]) {
+        lookupArchives = phx_filter_binary_archives(desc.binaryArchives);
+    }
+
+    switch (pfn->_functionType) {
+    case MTLFunctionTypeKernel: {
+        uint32_t preX = 32u, preY = 1u, preZ = 1u;
+        uint32_t reqd[3] = {};
+        if (phx_extract_reqd_workgroup_size(pfn, reqd)) {
+            preX = reqd[0]; preY = reqd[1]; preZ = reqd[2];
+        }
+        phx_compiled_shader_t sh{};
+        BOOL ok = phx_compile_compute_variant(device, pfn, nil, nil,
+                                              lookupArchives, target, NO,
+                                              preX, preY, preZ,
+                                              &sh, nullptr, nullptr, err);
+        phx_compiled_shader_free(&sh);
+        return ok;
+    }
+    case MTLFunctionTypeObject: {
+        phx_compiled_shader_t sh{};
+        BOOL ok = phx_compile_object_variant(device, pfn, nil, nil,
+                                             lookupArchives, target, NO,
+                                             32u, 1u, 1u, &sh, nullptr, nullptr, err);
+        phx_compiled_shader_free(&sh);
+        return ok;
+    }
+    case MTLFunctionTypeMesh: {
+        std::vector<phx_func_const_t> consts;
+        phx_collect_func_consts(pfn, consts);
+        phx_mesh_compile_opts_t opts{};
+        opts.workgroup_size[0] = 32u;
+        opts.workgroup_size[1] = 1u;
+        opts.workgroup_size[2] = 1u;
+        opts.func_consts = consts.empty() ? nullptr : consts.data();
+        opts.num_func_consts = static_cast<uint32_t>(consts.size());
+        opts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (lookupArchives && lookupArchives.count > 0u) {
+            opts.archive_lookup = phx_archive_lookup_cb;
+            opts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+        }
+        opts.archive_store = phx_archive_store_cb;
+        opts.archive_store_ctx = (__bridge void *)target;
+        phx_compiled_vs_t ms{};
+        const int rc = phx_compile_metallib_mesh(
+            static_cast<const uint8_t *>(pfn->_library->_mtlbData.bytes),
+            pfn->_library->_mtlbData.length, pfn->_name.UTF8String, &opts, &ms);
+        const BOOL ok = (rc == 0 && ms.code && ms.code_dw > 0u);
+        if (!ok && err) *err = phx_mtl_make_error(@"addFunctionWithDescriptor: mesh compile failed", 360);
+        phx_compiled_vs_free(&ms);
+        return ok;
+    }
+    case MTLFunctionTypeVertex: {
+        std::vector<phx_func_const_t> consts;
+        phx_collect_func_consts(pfn, consts);
+        phx_vs_compile_opts_t opts{};
+        opts.func_consts = consts.empty() ? nullptr : consts.data();
+        opts.num_func_consts = static_cast<uint32_t>(consts.size());
+        opts.num_verts_per_prim = 3u;
+        opts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (lookupArchives && lookupArchives.count > 0u) {
+            opts.archive_lookup = phx_archive_lookup_cb;
+            opts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+        }
+        opts.archive_store = phx_archive_store_cb;
+        opts.archive_store_ctx = (__bridge void *)target;
+        phx_compiled_vs_t vs{};
+        const int rc = phx_compile_metallib_vertex_v5(
+            static_cast<const uint8_t *>(pfn->_library->_mtlbData.bytes),
+            pfn->_library->_mtlbData.length, pfn->_name.UTF8String, &opts, &vs);
+        const BOOL ok = (rc == 0 && vs.code && vs.code_dw > 0u);
+        if (!ok && err) *err = phx_mtl_make_error(@"addFunctionWithDescriptor: vertex compile failed", 305);
+        phx_compiled_vs_free(&vs);
+        return ok;
+    }
+    case MTLFunctionTypeFragment: {
+        std::vector<phx_func_const_t> consts;
+        phx_collect_func_consts(pfn, consts);
+        phx_ps_compile_opts_t opts{};
+        opts.func_consts = consts.empty() ? nullptr : consts.data();
+        opts.num_func_consts = static_cast<uint32_t>(consts.size());
+        opts.sample_count = 1u;
+        opts.cache_dir = device->_cacheDir ? device->_cacheDir.UTF8String : nullptr;
+        if (lookupArchives && lookupArchives.count > 0u) {
+            opts.archive_lookup = phx_archive_lookup_cb;
+            opts.archive_lookup_ctx = (__bridge void *)lookupArchives;
+        }
+        opts.archive_store = phx_archive_store_cb;
+        opts.archive_store_ctx = (__bridge void *)target;
+        phx_compiled_ps_t ps{};
+        const int rc = phx_compile_metallib_fragment_v6(
+            static_cast<const uint8_t *>(pfn->_library->_mtlbData.bytes),
+            pfn->_library->_mtlbData.length, pfn->_name.UTF8String, &opts, &ps);
+        const BOOL ok = (rc == 0 && ps.code && ps.code_dw > 0u);
+        if (!ok && err) *err = phx_mtl_make_error(@"addFunctionWithDescriptor: fragment compile failed", 307);
+        phx_compiled_ps_free(&ps);
+        return ok;
+    }
+    case MTLFunctionTypeVisible:
+    case MTLFunctionTypeIntersection:
+    default:
+        /* Visible/intersection functions are inlined into caller pipelines during specialization. */
+        return YES;
+    }
+}
 
 #pragma clang diagnostic pop

@@ -219,6 +219,12 @@ typedef struct phx_vs_compile_opts {
     bool capture_disasm;
     bool bypass_cache;
     const char *cache_dir;
+    /* M10B: Optional MTLBinaryArchive lookup/record hooks. */
+    phx_archive_lookup_fn archive_lookup;
+    void *archive_lookup_ctx;
+    phx_archive_store_fn archive_store;
+    void *archive_store_ctx;
+    bool fail_on_archive_miss;
 } phx_vs_compile_opts_t;
 
 typedef struct phx_ps_compile_opts {
@@ -240,6 +246,12 @@ typedef struct phx_ps_compile_opts {
     bool capture_disasm;
     bool bypass_cache;
     const char *cache_dir;
+    /* M10B: Optional MTLBinaryArchive lookup/record hooks. */
+    phx_archive_lookup_fn archive_lookup;
+    void *archive_lookup_ctx;
+    phx_archive_store_fn archive_store;
+    void *archive_store_ctx;
+    bool fail_on_archive_miss;
 } phx_ps_compile_opts_t;
 
 int phx_compile_metallib_vertex_v5(const uint8_t *mtlb,
@@ -259,6 +271,14 @@ typedef struct phx_mesh_compile_opts {
     const phx_linked_func_t *linked_funcs;
     uint32_t num_linked_funcs;
     bool capture_disasm;
+    bool bypass_cache;
+    const char *cache_dir;
+    /* M10B: Optional MTLBinaryArchive lookup/record hooks. */
+    phx_archive_lookup_fn archive_lookup;
+    void *archive_lookup_ctx;
+    phx_archive_store_fn archive_store;
+    void *archive_store_ctx;
+    bool fail_on_archive_miss;
 } phx_mesh_compile_opts_t;
 
 int phx_compile_metallib_mesh(const uint8_t *mtlb,

@@ -18,13 +18,18 @@ This document lists the required and recommended third-party OpenCore kernel ext
 
 ---
 
-## 2. Graphics Driver (This Project)
+## 2. Graphics & Power Drivers (This Project — Prebuilt Signed Artifacts Included)
 
-| Kext / Bundle | Purpose | Source / Download |
+| Kext / Bundle | Purpose | Staged Path in Repo (`scripts/macos/build-out/`) |
 | :--- | :--- | :--- |
-| **PhxBringup.kext** | OpenCore EFI kext (`EFI/OC/Kexts/`, needs `phxdebug=1`). Loads the GPU firmware through the PSP, powers up GFX, runs the MES scheduler and per-process GPUVM. | [Releases](https://github.com/luuumi-dev/nullarc/releases) or `src/phxbringup/build.sh` |
-| **PhxAccel.kext** | `/Library/Extensions`, built into the Auxiliary kernel collection by the installer. The `NMXAccel` accelerator, the `PhxAMDFB` framebuffer and `PhxAGDC` display control. | [Releases](https://github.com/luuumi-dev/nullarc/releases) |
-| **NVMTLDriver.bundle** + `nvmtl` | The Metal driver plugin and Mesa RADV, in `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU` (linked from `/Library/GPUBundles`). | [Releases](https://github.com/luuumi-dev/nullarc/releases) |
+| **PhxBringup.kext** (Build 74, UUID `9FD7FD21`) | OpenCore EFI kext (`EFI/OC/Kexts/`, needs `phxdebug=1`). Loads GPU firmware via PSP, powers up GFX/VCN/MMHUB, runs MES scheduler, per-process GPUVM, GFX GL2 stale-IB fix (`debug.phx_gfx_acquire=3`), exact per-queue VMID isolation (`qUsed`), and GFXOFF-safe cached `gcFaultStat()`. | `scripts/macos/build-out/phxs0ix/PhxBringup.kext` (source: `scripts/macmini/PhxBringup_wujie14.cpp`) |
+| **PhxAccel.kext** (UUID `60C0AB41`) | `/Library/Extensions` (rebuilt into AuxKC via `kinst.sh`). Provides `NMXAccel`, `PhxAMDFB` (4-head DCN 3.1.4 zero-copy, HiDPI `DSCL0`, `brightness-probe` 1:1 slider sync), and `PhxAGDC` display control. | `scripts/macos/build-out/ext-display/PhxAccel.kext` (source: `scripts/macmini/{phxfb,phxagdc,nvrm_accel}_wujie14.cpp`) |
+| **PhxS0ix.kext** (v21.5.0, UUID `6EF7C702`) + **PhxCPPC.kext** (1.0.3, UUID `DC01E5A8`) | OpenCore EFI kexts for True Hardware S0i3 deep sleep, adaptive battery C2/CC6, battery cold-boot RSMU ALIB fix, and Zen 4 CPPC EPP scaling. | `scripts/macos/build-out/phxs0ix/PhxS0ix.kext` & `scripts/macos/build-out/phxcppc/PhxCPPC.kext` (`custom-efi/Kexts/PhxCPPC.kext`) |
+| **NVMTLDriver.bundle** (`PhxNativeMetal` M0–M10B `v36`, UUID `44FBB1D7`, Zero Vulkan) | Clean-room native GFX11.0.3 Metal 3 driver (Geekbench 7 `31,304`, full `WindowServer`, M10A Unified Memory, M10B persistent `PhxMTLBinaryArchive` + MetalRT dynamic `[[intersection]]` callbacks + 32-bit `extended_limits` masks; Blender 4.5.18 Cycles MetalRT & SW-BVH bit-exact). Installed via `switch_metal_driver.sh --upgrade-ws`. | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` (source: `native-metal/`) |
+| **WujieBar.app** (UUID `48096E1B`) + `phxcppcd.sh` | Native x86_64 menu-bar control center + root power/health daemon (zero-GFXOFF hang flight-recorder, 60s battery boot-burst boost, 90s boot canary awareness). | `apps/WujieBar/WujieBar.app` & `scripts/macos/phxcppcd.sh` (installer: `scripts/macos/install_wujiebar.sh`) |
+
+> [!NOTE]
+> **ACPI Path Compatibility (`SBRG` vs `LPC0`)**: The bundled `ACPI/SSDT-*.aml` files match MECHREVO WUJIE 14's AMI BIOS DSDT (`_SB.PCI0.SBRG`, `_SB.PLTF.C000..C00F`). On other Ryzen 7040/8040 laptops whose DSDT uses `_SB.PCI0.LPC0` (or already defines `HPET`/`ADP1`/`ALIB`), adapt the external paths in `SSDT-EC-USBX` / `SSDT-HPET-PS2K` / `SSDT-ADP1` / `SSDT-ALIB` to your own dumped DSDT rather than loading WUJIE 14's `.aml` verbatim. `SSDT-CPUR.aml` is intentionally disabled in `config.sanitized.plist` because Phoenix defines CPU objects in BIOS `SSDT2` and Dortania's B550/A520 `SSDT-CPUR.aml` hangs `LPC0` boards at PCI.
 
 ---
 

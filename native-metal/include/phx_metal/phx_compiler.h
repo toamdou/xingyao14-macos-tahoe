@@ -38,6 +38,15 @@ typedef struct phx_linked_func {
     size_t                  num_func_consts;
 } phx_linked_func_t;
 
+typedef bool (*phx_archive_lookup_fn)(void *ctx,
+                                      const char key_hex[65],
+                                      uint8_t **out_blob,
+                                      size_t *out_len);
+typedef void (*phx_archive_store_fn)(void *ctx,
+                                     const char key_hex[65],
+                                     const uint8_t *blob,
+                                     size_t len);
+
 typedef struct phx_compile_opts {
     bool allow_fp16;
     bool capture_disasm;
@@ -48,6 +57,12 @@ typedef struct phx_compile_opts {
     size_t num_func_consts;
     const phx_linked_func_t *linked_funcs;
     size_t num_linked_funcs;
+    /* M10B: Optional MTLBinaryArchive lookup/record hooks. */
+    phx_archive_lookup_fn archive_lookup;
+    void *archive_lookup_ctx;
+    phx_archive_store_fn archive_store;
+    void *archive_store_ctx;
+    bool fail_on_archive_miss;
 } phx_compile_opts_t;
 
 typedef enum phx_bind_kind {

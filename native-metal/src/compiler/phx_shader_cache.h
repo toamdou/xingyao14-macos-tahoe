@@ -16,12 +16,16 @@
 extern "C" {
 #endif
 
-#define PHX_SHADER_CACHE_VERSION 5u
+#define PHX_SHADER_CACHE_VERSION 6u
 #define PHX_GFX_VS_CACHE_MAGIC   0x50485653u /* 'PHVS' */
 #define PHX_GFX_PS_CACHE_MAGIC   0x50485053u /* 'PHPS' */
-#define PHX_GFX_CACHE_VERSION    5u
+#define PHX_GFX_CACHE_VERSION    6u
+#define PHX_BIN_ARCHIVE_MAGIC    0x41424850u /* 'PHBA' */
+#define PHX_BIN_ARCHIVE_VERSION  1u
 #define PHX_SHADER_CACHE_HEX_LEN 64u
 #define PHX_SHADER_CACHE_MAX_PAYLOAD (64u * 1024u * 1024u)
+#define PHX_BIN_ARCHIVE_MAX_ENTRIES  65536u
+#define PHX_BIN_ARCHIVE_MAX_TOTAL    (512u * 1024u * 1024u)
 
 typedef struct phx_cache_key_desc {
     const char             *compiler_rev;
@@ -87,6 +91,56 @@ int phx_shader_cache_store_ps(const char *cache_dir,
                               const char hex[PHX_SHADER_CACHE_HEX_LEN + 1],
                               uint32_t chip_id,
                               const phx_compiled_ps_t *ps);
+
+/* M10B: In-memory verified .phxaco blob serialize/deserialize (shared by disk cache & MTLBinaryArchive).
+ * Output buffers from serialize_* are malloc()-allocated and freed by caller via free(). */
+int phx_shader_cache_serialize_compute(uint32_t chip_id,
+                                       uint32_t flags,
+                                       const phx_compiled_shader_t *shader,
+                                       uint8_t **out_blob,
+                                       size_t *out_len);
+int phx_shader_cache_deserialize_compute(const uint8_t *blob,
+                                         size_t len,
+                                         uint32_t chip_id,
+                                         phx_compiled_shader_t *out);
+
+int phx_shader_cache_serialize_vs(uint32_t chip_id,
+                                  const phx_compiled_vs_t *vs,
+                                  uint8_t **out_blob,
+                                  size_t *out_len);
+int phx_shader_cache_deserialize_vs(const uint8_t *blob,
+                                    size_t len,
+                                    uint32_t chip_id,
+                                    phx_compiled_vs_t *out);
+
+int phx_shader_cache_serialize_ps(uint32_t chip_id,
+                                  const phx_compiled_ps_t *ps,
+                                  uint8_t **out_blob,
+                                  size_t *out_len);
+int phx_shader_cache_deserialize_ps(const uint8_t *blob,
+                                    size_t len,
+                                    uint32_t chip_id,
+                                    phx_compiled_ps_t *out);
+
+/* M10B: Atomic SHA-256 verified PHBA binary archive file I/O (backing PhxMTLBinaryArchive). */
+typedef struct phx_archive_entry {
+    char     key_hex[PHX_SHADER_CACHE_HEX_LEN + 1];
+    uint8_t *blob;
+    size_t   blob_len;
+} phx_archive_entry_t;
+
+int phx_binary_archive_save_file(const char *path,
+                                 uint32_t chip_id,
+                                 const phx_archive_entry_t *entries,
+                                 size_t num_entries);
+
+int phx_binary_archive_load_file(const char *path,
+                                 uint32_t chip_id,
+                                 phx_archive_entry_t **out_entries,
+                                 size_t *out_num_entries);
+
+void phx_binary_archive_free_entries(phx_archive_entry_t *entries,
+                                     size_t num_entries);
 
 #ifdef __cplusplus
 } /* extern "C" */

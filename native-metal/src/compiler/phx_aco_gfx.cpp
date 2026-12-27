@@ -71,7 +71,7 @@ extern pthread_mutex_t gPhxMesaCompilerMutex;
 
 namespace {
 
-constexpr const char *kGfxCompilerRev = "phx-aco-gfx-mesa-85fda3b3-gfx1103-v35";
+constexpr const char *kGfxCompilerRev = "phx-aco-gfx-mesa-85fda3b3-gfx1103-v36";
 
 /* Authoritative Phoenix (GFX11.0.3 / CHIP_GFX1103_R1) limits. */
 constexpr uint32_t kMaxVgprs          = 256u;
@@ -4332,6 +4332,43 @@ bool compute_ps_cache_key(const uint8_t *mtlb,
     return true;
 }
 
+bool compute_ms_cache_key(const uint8_t *mtlb,
+                          size_t mtlb_size,
+                          const char *func_name,
+                          const phx_mesh_compile_opts_t *opts,
+                          bool has_wg_ov,
+                          const uint32_t wg_ov[3],
+                          char out_hex[PHX_SHADER_CACHE_HEX_LEN + 1]) {
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    gfx_sha256_update_str(&ctx, "PHX-GFX-MS-KEY-v1");
+    gfx_sha256_update_str(&ctx, kGfxCompilerRev);
+    gfx_sha256_update_u32(&ctx, PHX_COMPILER_CHIP_GFX1103);
+    gfx_sha256_update_blob(&ctx, mtlb, mtlb_size);
+    gfx_sha256_update_str(&ctx, func_name);
+    gfx_sha256_update_u32(&ctx, has_wg_ov ? 1u : 0u);
+    gfx_sha256_update_u32(&ctx, has_wg_ov ? wg_ov[0] : 0u);
+    gfx_sha256_update_u32(&ctx, has_wg_ov ? wg_ov[1] : 0u);
+    gfx_sha256_update_u32(&ctx, has_wg_ov ? wg_ov[2] : 0u);
+    gfx_sha256_update_u32(&ctx, (opts && opts->capture_disasm) ? 1u : 0u);
+    if (!gfx_sha256_update_fcs(&ctx,
+                               opts ? opts->func_consts : nullptr,
+                               opts ? opts->num_func_consts : 0u,
+                               /*allow_overwrite=*/false)) {
+        return false;
+    }
+    if (!gfx_sha256_update_extras_and_linked(&ctx,
+                                             opts ? opts->extra_mtlbs : nullptr,
+                                             opts ? opts->extra_mtlb_lens : nullptr,
+                                             opts ? opts->num_extra_mtlbs : 0u,
+                                             opts ? opts->linked_funcs : nullptr,
+                                             opts ? opts->num_linked_funcs : 0u)) {
+        return false;
+    }
+    gfx_sha256_finish_hex(&ctx, out_hex);
+    return true;
+}
+
 } // namespace
 
 /* --------------------------------------------------------------------------
@@ -4496,7 +4533,75 @@ extern "C" int phx_compile_metallib_mesh(const uint8_t *mtlb,
         set_err(out_ms, "invalid argument to phx_compile_metallib_mesh");
         return EINVAL;
     }
+    const bool has_wg_ov = opts &&
+        (opts->workgroup_size[0] != 0u || opts->workgroup_size[1] != 0u || opts->workgroup_size[2] != 0u);
+    uint32_t wg_ov[3] = { 0u, 0u, 0u };
+    if (has_wg_ov) {
+        wg_ov[0] = opts->workgroup_size[0] ? opts->workgroup_size[0] : 1u;
+        wg_ov[1] = opts->workgroup_size[1] ? opts->workgroup_size[1] : 1u;
+        wg_ov[2] = opts->workgroup_size[2] ? opts->workgroup_size[2] : 1u;
+        if (wg_ov[0] > 256u || wg_ov[1] > 256u || wg_ov[2] > 256u ||
+            static_cast<uint64_t>(wg_ov[0]) * wg_ov[1] * wg_ov[2] > 256u) {
+            set_err(out_ms, "MS %s: workgroup override %ux%ux%u exceeds GFX11 max 256",
+                    func_name, wg_ov[0], wg_ov[1], wg_ov[2]);
+            return ENOTSUP;
+        }
+    }
+    const char *cache_dir = (opts && opts->cache_dir && opts->cache_dir[0] != '\0')
+                                ? opts->cache_dir : nullptr;
+    const bool use_cache = (cache_dir != nullptr) && !(opts && opts->bypass_cache);
+    const bool need_key = use_cache ||
+                          (opts && (opts->archive_lookup || opts->archive_store ||
+                                    opts->fail_on_archive_miss));
+    char cache_hex[PHX_SHADER_CACHE_HEX_LEN + 1] = {};
+    bool have_cache_key = false;
+
     try {
+        if (need_key && compute_ms_cache_key(mtlb, mtlb_size, func_name, opts,
+                                             has_wg_ov, wg_ov, cache_hex)) {
+            have_cache_key = true;
+        }
+        auto record_into_archive = [&](const phx_compiled_vs_t *ms) {
+            if (!have_cache_key || !opts || !opts->archive_store) return;
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (phx_shader_cache_serialize_vs(PHX_COMPILER_CHIP_GFX1103, ms,
+                                              &blob, &blob_len) == 0 &&
+                blob && blob_len > 0u) {
+                opts->archive_store(opts->archive_store_ctx, cache_hex, blob, blob_len);
+            }
+            free(blob);
+        };
+        if (have_cache_key && opts && opts->archive_lookup) {
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (opts->archive_lookup(opts->archive_lookup_ctx, cache_hex, &blob, &blob_len) &&
+                blob && blob_len > 0u) {
+                const int drc = phx_shader_cache_deserialize_vs(blob, blob_len,
+                                                                PHX_COMPILER_CHIP_GFX1103, out_ms);
+                free(blob);
+                if (drc == 0) {
+                    record_into_archive(out_ms);
+                    return 0;
+                }
+                phx_compiled_vs_free(out_ms);
+            } else {
+                free(blob);
+            }
+        }
+        if (opts && opts->fail_on_archive_miss) {
+            set_err(out_ms, "mesh shader '%s' not found in binary archives", func_name);
+            return ENOENT;
+        }
+        if (use_cache && have_cache_key) {
+            if (phx_shader_cache_load_vs(cache_dir, cache_hex,
+                                         PHX_COMPILER_CHIP_GFX1103, out_ms) == 0) {
+                record_into_archive(out_ms);
+                return 0;
+            }
+            phx_compiled_vs_free(out_ms);
+        }
+
         GlslTypeGuard guard;
         const ac_compiler_info comp_info = make_gfx1103_compiler_info();
         nir_shader_compiler_options nir_opts{};
@@ -4506,20 +4611,6 @@ extern "C" int phx_compile_metallib_mesh(const uint8_t *mtlb,
         std::unordered_map<uint32_t, std::string> ms_output_names;
         uint32_t mesh_lds_off = 0u;
         uint32_t payload_size = 0u;
-        const bool has_wg_ov = opts &&
-            (opts->workgroup_size[0] != 0u || opts->workgroup_size[1] != 0u || opts->workgroup_size[2] != 0u);
-        uint32_t wg_ov[3] = { 0u, 0u, 0u };
-        if (has_wg_ov) {
-            wg_ov[0] = opts->workgroup_size[0] ? opts->workgroup_size[0] : 1u;
-            wg_ov[1] = opts->workgroup_size[1] ? opts->workgroup_size[1] : 1u;
-            wg_ov[2] = opts->workgroup_size[2] ? opts->workgroup_size[2] : 1u;
-            if (wg_ov[0] > 256u || wg_ov[1] > 256u || wg_ov[2] > 256u ||
-                static_cast<uint64_t>(wg_ov[0]) * wg_ov[1] * wg_ov[2] > 256u) {
-                set_err(out_ms, "MS %s: workgroup override %ux%ux%u exceeds GFX11 max 256",
-                        func_name, wg_ov[0], wg_ov[1], wg_ov[2]);
-                return ENOTSUP;
-            }
-        }
         nir_shader *ms_nir = lower_mtlb_stage_to_nir(
             &nir_opts, mtlb, mtlb_size, func_name, nm::air::AirStage::Mesh,
             opts ? opts->func_consts : nullptr,
@@ -4545,6 +4636,11 @@ extern "C" int phx_compile_metallib_mesh(const uint8_t *mtlb,
             for (uint32_t i = 0u; i < out_ms->num_inline_samplers; ++i) {
                 encode_air_inline_sampler_srd(inline_samplers[i], out_ms->inline_sampler_srds[i]);
             }
+            if (use_cache && have_cache_key) {
+                (void)phx_shader_cache_store_vs(cache_dir, cache_hex,
+                                                PHX_COMPILER_CHIP_GFX1103, out_ms);
+            }
+            record_into_archive(out_ms);
         } else {
             char saved_err[sizeof(out_ms->error_msg)];
             memcpy(saved_err, out_ms->error_msg, sizeof(saved_err));
@@ -4584,18 +4680,56 @@ extern "C" int phx_compile_metallib_vertex_v5(const uint8_t *mtlb,
     const char *cache_dir = (opts && opts->cache_dir && opts->cache_dir[0] != '\0')
                                 ? opts->cache_dir : nullptr;
     const bool use_cache = (cache_dir != nullptr) && !(opts && opts->bypass_cache);
+    const bool need_key = use_cache ||
+                          (opts && (opts->archive_lookup || opts->archive_store ||
+                                    opts->fail_on_archive_miss));
     char cache_hex[PHX_SHADER_CACHE_HEX_LEN + 1] = {};
     bool have_cache_key = false;
 
     try {
-        if (use_cache && compute_vs_cache_key(mtlb, mtlb_size, func_name, opts,
-                                              num_verts_per_prim, cache_hex)) {
+        if (need_key && compute_vs_cache_key(mtlb, mtlb_size, func_name, opts,
+                                             num_verts_per_prim, cache_hex)) {
             have_cache_key = true;
+        }
+        auto record_into_archive = [&](const phx_compiled_vs_t *vs) {
+            if (!have_cache_key || !opts || !opts->archive_store) return;
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (phx_shader_cache_serialize_vs(PHX_COMPILER_CHIP_GFX1103, vs,
+                                              &blob, &blob_len) == 0 &&
+                blob && blob_len > 0u) {
+                opts->archive_store(opts->archive_store_ctx, cache_hex, blob, blob_len);
+            }
+            free(blob);
+        };
+        if (have_cache_key && opts && opts->archive_lookup) {
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (opts->archive_lookup(opts->archive_lookup_ctx, cache_hex, &blob, &blob_len) &&
+                blob && blob_len > 0u) {
+                const int drc = phx_shader_cache_deserialize_vs(blob, blob_len,
+                                                                PHX_COMPILER_CHIP_GFX1103, out_vs);
+                free(blob);
+                if (drc == 0) {
+                    record_into_archive(out_vs);
+                    return 0;
+                }
+                phx_compiled_vs_free(out_vs);
+            } else {
+                free(blob);
+            }
+        }
+        if (opts && opts->fail_on_archive_miss) {
+            set_err(out_vs, "vertex shader '%s' not found in binary archives", func_name);
+            return ENOENT;
+        }
+        if (use_cache && have_cache_key) {
             if (phx_shader_cache_load_vs(cache_dir, cache_hex,
                                          PHX_COMPILER_CHIP_GFX1103, out_vs) == 0) {
+                record_into_archive(out_vs);
                 return 0;
             }
-            memset(out_vs, 0, sizeof(*out_vs));
+            phx_compiled_vs_free(out_vs);
         }
 
         GlslTypeGuard guard;
@@ -4633,10 +4767,11 @@ extern "C" int phx_compile_metallib_vertex_v5(const uint8_t *mtlb,
             for (uint32_t i = 0u; i < out_vs->num_inline_samplers; ++i) {
                 encode_air_inline_sampler_srd(inline_samplers[i], out_vs->inline_sampler_srds[i]);
             }
-            if (have_cache_key) {
+            if (use_cache && have_cache_key) {
                 (void)phx_shader_cache_store_vs(cache_dir, cache_hex,
                                                 PHX_COMPILER_CHIP_GFX1103, out_vs);
             }
+            record_into_archive(out_vs);
         } else {
             char saved_err[sizeof(out_vs->error_msg)];
             memcpy(saved_err, out_vs->error_msg, sizeof(saved_err));
@@ -4771,18 +4906,56 @@ extern "C" int phx_compile_metallib_fragment_v6(const uint8_t *mtlb,
     const char *cache_dir = (opts && opts->cache_dir && opts->cache_dir[0] != '\0')
                                 ? opts->cache_dir : nullptr;
     const bool use_cache = (cache_dir != nullptr) && !(opts && opts->bypass_cache);
+    const bool need_key = use_cache ||
+                          (opts && (opts->archive_lookup || opts->archive_store ||
+                                    opts->fail_on_archive_miss));
     char cache_hex[PHX_SHADER_CACHE_HEX_LEN + 1] = {};
     bool have_cache_key = false;
 
     try {
-        if (use_cache && compute_ps_cache_key(mtlb, mtlb_size, func_name, opts,
-                                              eff_samples, cache_hex)) {
+        if (need_key && compute_ps_cache_key(mtlb, mtlb_size, func_name, opts,
+                                             eff_samples, cache_hex)) {
             have_cache_key = true;
+        }
+        auto record_into_archive = [&](const phx_compiled_ps_t *ps) {
+            if (!have_cache_key || !opts || !opts->archive_store) return;
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (phx_shader_cache_serialize_ps(PHX_COMPILER_CHIP_GFX1103, ps,
+                                              &blob, &blob_len) == 0 &&
+                blob && blob_len > 0u) {
+                opts->archive_store(opts->archive_store_ctx, cache_hex, blob, blob_len);
+            }
+            free(blob);
+        };
+        if (have_cache_key && opts && opts->archive_lookup) {
+            uint8_t *blob = nullptr;
+            size_t blob_len = 0u;
+            if (opts->archive_lookup(opts->archive_lookup_ctx, cache_hex, &blob, &blob_len) &&
+                blob && blob_len > 0u) {
+                const int drc = phx_shader_cache_deserialize_ps(blob, blob_len,
+                                                                PHX_COMPILER_CHIP_GFX1103, out_ps);
+                free(blob);
+                if (drc == 0) {
+                    record_into_archive(out_ps);
+                    return 0;
+                }
+                phx_compiled_ps_free(out_ps);
+            } else {
+                free(blob);
+            }
+        }
+        if (opts && opts->fail_on_archive_miss) {
+            set_err(out_ps, "fragment shader '%s' not found in binary archives", func_name);
+            return ENOENT;
+        }
+        if (use_cache && have_cache_key) {
             if (phx_shader_cache_load_ps(cache_dir, cache_hex,
                                          PHX_COMPILER_CHIP_GFX1103, out_ps) == 0) {
+                record_into_archive(out_ps);
                 return 0;
             }
-            memset(out_ps, 0, sizeof(*out_ps));
+            phx_compiled_ps_free(out_ps);
         }
 
         GlslTypeGuard guard;
@@ -4820,10 +4993,11 @@ extern "C" int phx_compile_metallib_fragment_v6(const uint8_t *mtlb,
             for (uint32_t i = 0u; i < out_ps->num_inline_samplers; ++i) {
                 encode_air_inline_sampler_srd(inline_samplers[i], out_ps->inline_sampler_srds[i]);
             }
-            if (have_cache_key) {
+            if (use_cache && have_cache_key) {
                 (void)phx_shader_cache_store_ps(cache_dir, cache_hex,
                                                 PHX_COMPILER_CHIP_GFX1103, out_ps);
             }
+            record_into_archive(out_ps);
         } else {
             char saved_err[sizeof(out_ps->error_msg)];
             memcpy(saved_err, out_ps->error_msg, sizeof(saved_err));

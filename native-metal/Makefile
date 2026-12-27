@@ -114,6 +114,11 @@ $(BUILD_DIR)/test_m10a_unified_memory: tests/test_m10a_unified_memory.mm | $(BUI
 
 test-m10a: $(BUILD_DIR)/test_m10a_unified_memory
 
+$(BUILD_DIR)/test_m10b_cache_and_rt_ift: tests/test_m10b_cache_and_rt_ift.mm | $(BUILD_DIR)
+	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
+
+test-m10b: $(BUILD_DIR)/test_m10b_cache_and_rt_ift
+
 $(BUILD_DIR)/test_coreimage_kernels: tests/test_coreimage_kernels.mm | $(BUILD_DIR)
 	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -framework CoreImage -framework CoreGraphics -o $@
 

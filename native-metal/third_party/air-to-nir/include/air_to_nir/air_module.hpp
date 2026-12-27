@@ -201,6 +201,7 @@ enum class AirStage : uint8_t {
     Visible,
     Object,
     Mesh,
+    Intersection,
 };
 
 enum class AirArgKind : uint8_t {
@@ -252,6 +253,18 @@ enum class AirArgKind : uint8_t {
     Payload,
     MeshGridProperties,
     ObjectThreadgroupPosInGrid,
+    UserInstanceId,
+    GeometryId,
+    BarycentricCoord,
+    Distance,
+    RayOrigin,
+    RayDirection,
+    WorldSpaceOrigin,
+    WorldSpaceDirection,
+    RayMinDistance,
+    RayMaxDistance,
+    RayTime,
+    CurveParameter,
 };
 
 enum class AirInterpMode : uint8_t {
@@ -339,6 +352,9 @@ enum class AirOutputKind : uint8_t {
     Layer,
     ViewportIndex,
     ClipDistance,
+    AcceptIntersection,
+    ContinueSearch,
+    IntersectionDistance,
 };
 
 struct AirOutputMeta {
@@ -384,6 +400,9 @@ struct AirEntryPointMeta {
     uint32_t mesh_max_primitives = 0;
     uint32_t mesh_topology = 3;        /* 1=point, 2=line, 3=triangle */
     uint32_t payload_size = 0;
+    /* M10B MetalRT [[intersection(...)]] metadata */
+    uint32_t intersection_geom = 0;    /* 1=triangle, 2=bounding_box, 3=curve */
+    bool intersection_instancing = false;
 };
 
 struct AirModule {

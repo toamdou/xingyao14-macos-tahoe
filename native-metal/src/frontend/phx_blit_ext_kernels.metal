@@ -660,7 +660,7 @@ struct PhxBvhInstNodeGpu {
     uint  instance_id;
     uint  blas_bvh_offset;
     uint  blas_root_node;
-    uint  r0;
+    uint  full_mask;
     float otw[12];
 };
 
@@ -871,7 +871,7 @@ kernel void phx_bvh_emit_inst_leaves(constant PhxBvhEmitInstParamsGpu &p [[buffe
     device const uint  *up = (device const uint *)(dp + 48u);
 
     uint opts    = up[0];
-    uint mask    = up[1] & 0xFFu;
+    uint mask    = up[1];
     uint iftOff  = up[2];
     uint blasIdx = 0u;
     uint userId  = gid;
@@ -964,12 +964,12 @@ kernel void phx_bvh_emit_inst_leaves(constant PhxBvhEmitInstParamsGpu &p [[buffe
     inNode->blas_va_shr3_lo = uint(bvhBaseShr3 & 0xFFFFFFFFull);
     inNode->blas_va_shr3_hi = uint(bvhBaseShr3 >> 32u);
     inNode->user_id = userId;
-    inNode->mask_and_flags = mask | ((opts & 0xFFu) << 8u) | ((iftOff & 0xFFFFu) << 16u);
+    inNode->mask_and_flags = (mask & 0xFFu) | ((opts & 0xFFu) << 8u) | ((iftOff & 0xFFFFu) << 16u);
     for (uint i = 0u; i < 12u; ++i) inNode->wto[i] = wto[i];
     inNode->instance_id = gid;
     inNode->blas_bvh_offset = blasBvhOff;
     inNode->blas_root_node = blasRoot;
-    inNode->r0 = 0u;
+    inNode->full_mask = mask;
     for (uint i = 0u; i < 12u; ++i) inNode->otw[i] = otw[i];
 
     PhxBvhBuildPrimGpu bp;

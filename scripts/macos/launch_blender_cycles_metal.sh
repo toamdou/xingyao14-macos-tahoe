@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# launch_blender_cycles_metal.sh — Launch Blender 4.5+ with Cycles Metal GPU (SW-BVH default, bit-exact)
-# on MECHREVO WUJIE 14 (AMD Radeon 780M / PhxNativeMetal M10A + M9E).
+# launch_blender_cycles_metal.sh — Launch Blender 4.5+ with Cycles Metal GPU (MetalRT HW BVH4 default, bit-exact)
+# on MECHREVO WUJIE 14 (AMD Radeon 780M / PhxNativeMetal M10B v36).
 #
 # Notes:
-#   - Default mode uses SW-BVH (CYCLES_METALRT=0, "Apple M2 (Radeon 780M)"), which is bit-exact
-#     vs CPU (MAE=0.00/255, PSNR=83.8 dB) and ~2.5x faster than MetalRT on Radeon 780M.
-#   - Experimental MetalRT (CYCLES_METALRT=1, PHX_MTL_DEVICE_NAME="Apple M3 (Radeon 780M)") runs
-#     RDNA 3 HW BVH4 primary/bounce traversal, but Cycles shadow_all rays currently omit shadows
-#     pending M10B dynamic [[intersection(triangle)]] payload callbacks.
+#   - Default mode uses RDNA 3 Hardware Ray Tracing MetalRT (CYCLES_METALRT=1, "Apple M3 (Radeon 780M)")
+#     with real PhxMTLBinaryArchive enabled (CYCLES_METAL_DISABLE_BINARY_ARCHIVES=0): bit-exact vs CPU
+#     (MAE=0.00/255, PSNR=82.87 dB) and ~26% faster GPU trace than SW-BVH (512x512 32spp: 1.09s GPU trace,
+#     4.56s warm end-to-end vs 1.47s SW-BVH trace).
+#   - Pass CYCLES_METALRT=0 PHX_MTL_DEVICE_NAME="Apple M2 (Radeon 780M)" to use SW-BVH (MAE=0.00/255,
+#     PSNR=83.78 dB).
 #
 # Usage:
 #   bash $(cd "$(dirname "$0")/../.." && pwd)/scripts/macos/launch_blender_cycles_metal.sh [Blender args...]
-#   CYCLES_METALRT=0 bash $(cd "$(dirname "$0")/../.." && pwd)/scripts/macos/launch_blender_cycles_metal.sh [Blender args...]
+#   CYCLES_METALRT=0 PHX_MTL_DEVICE_NAME="Apple M2 (Radeon 780M)" bash $(cd "$(dirname "$0")/../.." && pwd)/scripts/macos/launch_blender_cycles_metal.sh [Blender args...]
 
 set -euo pipefail
 
@@ -21,9 +22,12 @@ if [[ ! -x "$BLENDER_BIN" ]]; then
     exit 1
 fi
 
-export PHX_MTL_DEVICE_NAME="${PHX_MTL_DEVICE_NAME:-Apple M2 (Radeon 780M)}"
-export CYCLES_METALRT="${CYCLES_METALRT:-0}"
-# Keep Cycles binary archives off so PhxNativeMetal's native SHA-256 .phxaco disk cache manages GFX11 ISA directly.
-export CYCLES_METAL_DISABLE_BINARY_ARCHIVES="${CYCLES_METAL_DISABLE_BINARY_ARCHIVES:-1}"
+export CYCLES_METALRT="${CYCLES_METALRT:-1}"
+if [[ "$CYCLES_METALRT" == "1" ]]; then
+    export PHX_MTL_DEVICE_NAME="${PHX_MTL_DEVICE_NAME:-Apple M3 (Radeon 780M)}"
+else
+    export PHX_MTL_DEVICE_NAME="${PHX_MTL_DEVICE_NAME:-Apple M2 (Radeon 780M)}"
+fi
+export CYCLES_METAL_DISABLE_BINARY_ARCHIVES="${CYCLES_METAL_DISABLE_BINARY_ARCHIVES:-0}"
 
 exec "$BLENDER_BIN" "$@"

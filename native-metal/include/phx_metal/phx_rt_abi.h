@@ -46,6 +46,32 @@
 #define PHX_RT_INST_OPT_OPAQUE        (1u << 2)
 #define PHX_RT_INST_OPT_NON_OPAQUE    (1u << 3)
 
+/* M10B: Intersection Function Table (IFT) GPU memory layout:
+ *   +0..+15:    uint32_t function_count, uint32_t pad[3]
+ *   +16..+271:  uint64_t buf_vas[32]   (setBuffer:offset:atIndex:)
+ *   +272..+527: uint64_t buf_sizes[32]
+ *   +528..:     uint32_t entries[function_count] (0=none, 0xFFFFFFFF=opaque tri, else FNV-1a ID) */
+#define PHX_IFT_MAX_BUFFERS           32u
+#define PHX_IFT_BUF_VA_OFFSET         16u
+#define PHX_IFT_BUF_SIZE_OFFSET       272u
+#define PHX_IFT_ENTRIES_OFFSET        528u
+#define PHX_IFT_ENTRY_NONE            0u
+#define PHX_IFT_ENTRY_OPAQUE_TRI      0xFFFFFFFFu
+
+/* Globally deterministic FNV-1a 32-bit handle ID for intersection/visible functions
+ * so shared IFTs match across any PSO regardless of linkedFunctions order. */
+static inline uint32_t phx_rt_fn_name_id(const char *name) {
+    if (!name || name[0] == '\0') return PHX_IFT_ENTRY_NONE;
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        h ^= (uint32_t)(*p);
+        h *= 16777619u;
+    }
+    if (h == PHX_IFT_ENTRY_NONE) h = 1u;
+    if (h == PHX_IFT_ENTRY_OPAQUE_TRI) h = 0xFFFFFFFEu;
+    return h;
+}
+
 /* Acceleration structure header at offset 0 of AS BO (128 bytes, 128B aligned). */
 typedef struct PhxAccelStructHeader {
     uint32_t magic;            /* +0:   PHX_BVH_MAGIC */
@@ -88,12 +114,12 @@ PHX_RT_STATIC_ASSERT(sizeof(PhxBvhBox32Node) == 128u, "PhxBvhBox32Node must be 1
 typedef struct PhxBvhInstanceNode {
     uint64_t blas_bvh_va_shr3; /* +0:   (blas_gpu_va + blas_bvh_offset) >> 3 */
     uint32_t user_id;          /* +8:   userID (or instance_id for Default desc) */
-    uint32_t mask_and_flags;   /* +12:  [7:0]=mask, [15:8]=options, [31:16]=ift_offset */
+    uint32_t mask_and_flags;   /* +12:  [7:0]=mask_lo, [15:8]=options, [31:16]=ift_offset */
     float    wto_rows[3][4];   /* +16..+63:  world-to-object 3x4 row-major matrix */
     uint32_t instance_id;      /* +64 */
     uint32_t blas_bvh_offset;  /* +68 */
     uint32_t blas_root_node;   /* +72:  PHX_BVH_ROOT_NODE or INVALID if empty BLAS */
-    uint32_t reserved0;        /* +76 */
+    uint32_t full_mask;        /* +76:  full 32-bit visibility mask (Metal 3.2 extended_limits) */
     float    otw_rows[3][4];   /* +80..+127: object-to-world 3x4 row-major matrix */
 } PhxBvhInstanceNode;
 PHX_RT_STATIC_ASSERT(sizeof(PhxBvhInstanceNode) == 128u, "PhxBvhInstanceNode must be 128B");

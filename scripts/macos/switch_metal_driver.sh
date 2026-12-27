@@ -13,10 +13,10 @@ set -euo pipefail
 #   --status              Show active driver, signatures, safety flags, GPU health
 #   --install             Verify & stage PhxNativeMetal drop-in bundle (does NOT activate)
 #   --upgrade             Safe atomic upgrade (stage -> activate -> clear icon cache -> refresh XPC helpers)
-#   --upgrade-ws          Same as --upgrade and also enable WindowServer native opt-in
-#   --native              Atomically switch to PhxNativeMetal (apps-only; WindowServer stays off)
+#   --upgrade-ws          Same as --upgrade and also enable WindowServer native opt-in (REQUIRED before reboot/M2!)
+#   --native              Atomically switch to PhxNativeMetal (LIVE non-reboot apps-only test ONLY; do NOT reboot!)
 #   --radv                Atomically restore stock RADV and clear WindowServer opt-in flag
-#   --native-windowserver Explicitly opt-in WindowServer (ONLY when already in --native mode)
+#   --native-windowserver Explicitly opt-in WindowServer (REQUIRED before rebooting or arming M2 in --native mode)
 
 PHXGPU_DIR="/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU"
 RADV_BUNDLE="${PHXGPU_DIR}/NVMTLDriver.bundle"
@@ -161,7 +161,13 @@ cmd_native() {
     mkdir -p /Users/Shared/gpu
     rm -f "${WS_FLAG}" "${KILL_FLAG}"
     atomic_relink "${NATIVE_BUNDLE}"
-    echo "OK: switched to PhxNativeMetal (apps-only safe mode; WindowServer stays off)."
+    echo "OK: switched to PhxNativeMetal (LIVE apps-only safe mode; WindowServer opt-in is OFF)."
+    echo ""
+    echo "WARNING: Do NOT reboot or arm M2 while WS opt-in is OFF!"
+    echo "         A fresh WindowServer loading PhxNativeMetal without ${WS_FLAG}"
+    echo "         intentionally receives nil MTLDevice and will SIGABRT in CoreDisplay."
+    echo "         Before rebooting / arming M2, run:"
+    echo "           sudo bash $0 --native-windowserver   # (or use --upgrade-ws)"
     echo "Instant rollback: sudo bash $0 --radv"
 }
 

@@ -6,6 +6,7 @@
  */
 
 #import "PhxMTLInternal.h"
+#include "../compiler/phx_shader_cache.h"
 
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
@@ -4610,25 +4611,205 @@ PhxIOSurfaceBacking *phx_create_iosurface_backing(PhxMTLDevice *device,
 
 @implementation PhxMTLBinaryArchive
 
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                    descriptor:(MTLBinaryArchiveDescriptor *)descriptor
+                         error:(NSError *__autoreleasing *)err
+{
+    if (err) *err = nil;
+    self = [super init];
+    if (!self) return nil;
+    if (pthread_mutex_init(&_lock, nullptr) != 0) {
+        if (err) {
+            *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                       code:MTLBinaryArchiveErrorCompilationFailure
+                                   userInfo:@{NSLocalizedDescriptionKey: @"Failed to initialize binary archive lock"}];
+        }
+        return nil;
+    }
+    _lockInit = true;
+    _device = device;
+    _entries = [NSMutableDictionary dictionary];
+    _label = (descriptor && descriptor.url) ? [descriptor.url.lastPathComponent copy] : nil;
+
+    if (descriptor && descriptor.url) {
+        NSURL *url = descriptor.url;
+        const char *fsPath = url.isFileURL ? url.fileSystemRepresentation : nullptr;
+        if (!fsPath || fsPath[0] == '\0') {
+            if (err) {
+                *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                           code:MTLBinaryArchiveErrorInvalidFile
+                                       userInfo:@{NSLocalizedDescriptionKey: @"Binary archive URL is not a valid file URL"}];
+            }
+            return nil;
+        }
+        phx_archive_entry_t *ents = nullptr;
+        size_t numEnts = 0u;
+        const int rc = phx_binary_archive_load_file(fsPath, PHX_COMPILER_CHIP_GFX1103, &ents, &numEnts);
+        if (rc != 0) {
+            if (err) {
+                *err = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                           code:MTLBinaryArchiveErrorInvalidFile
+                                       userInfo:@{NSLocalizedDescriptionKey:
+                                           [NSString stringWithFormat:@"Failed to load binary archive '%s' (rc=%d)",
+                                                                      fsPath, rc]}];
+            }
+            return nil;
+        }
+        for (size_t i = 0u; i < numEnts; ++i) {
+            NSString *k = [NSString stringWithUTF8String:ents[i].key_hex];
+            if (k && ents[i].blob && ents[i].blob_len > 0u) {
+                _entries[k] = [NSData dataWithBytes:ents[i].blob length:ents[i].blob_len];
+            }
+        }
+        phx_binary_archive_free_entries(ents, numEnts);
+    }
+    return self;
+}
+
 - (instancetype)initWithDevice:(PhxMTLDevice *)device label:(NSString *)label
 {
-    self = [super init];
+    self = [self initWithDevice:device descriptor:nil error:nil];
     if (self) {
-        _device = device;
         _label = [label copy];
     }
     return self;
 }
 
+- (void)dealloc
+{
+    if (_lockInit) {
+        pthread_mutex_destroy(&_lock);
+        _lockInit = false;
+    }
+}
+
+- (BOOL)phxLookupKey:(const char *)keyHex outBlob:(uint8_t **)outBlob outLen:(size_t *)outLen
+{
+    if (!keyHex || !outBlob || !outLen || !_lockInit) return NO;
+    *outBlob = nullptr;
+    *outLen = 0u;
+    NSString *k = [NSString stringWithUTF8String:keyHex];
+    if (!k) return NO;
+    NSData *d = nil;
+    pthread_mutex_lock(&_lock);
+    d = _entries[k];
+    pthread_mutex_unlock(&_lock);
+    if (!d || d.length == 0u) return NO;
+    uint8_t *copy = static_cast<uint8_t *>(malloc(d.length));
+    if (!copy) return NO;
+    memcpy(copy, d.bytes, d.length);
+    *outBlob = copy;
+    *outLen = d.length;
+    return YES;
+}
+
+- (void)phxStoreKey:(const char *)keyHex blob:(const uint8_t *)blob len:(size_t)len
+{
+    if (!keyHex || !blob || len == 0u || !_lockInit) return;
+    NSString *k = [NSString stringWithUTF8String:keyHex];
+    if (!k) return;
+    NSData *d = [NSData dataWithBytes:blob length:len];
+    if (!d) return;
+    pthread_mutex_lock(&_lock);
+    _entries[k] = d;
+    pthread_mutex_unlock(&_lock);
+}
+
+- (NSUInteger)phxEntryCount
+{
+    if (!_lockInit) return 0u;
+    pthread_mutex_lock(&_lock);
+    const NSUInteger n = _entries.count;
+    pthread_mutex_unlock(&_lock);
+    return n;
+}
+
 - (id<MTLDevice>)device { return _device; }
 - (NSString *)label { @synchronized(self) { return _label; } }
 - (void)setLabel:(NSString *)label { @synchronized(self) { _label = [label copy]; } }
-- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)e { (void)d; if (e) *e = nil; return YES; }
-- (BOOL)addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)e { (void)d; if (e) *e = nil; return YES; }
-- (BOOL)addTileRenderPipelineFunctionsWithDescriptor:(MTLTileRenderPipelineDescriptor *)d error:(NSError **)e { (void)d; if (e) *e = nil; return YES; }
-- (BOOL)addMeshRenderPipelineFunctionsWithDescriptor:(MTLMeshRenderPipelineDescriptor *)d error:(NSError **)e { (void)d; if (e) *e = nil; return YES; }
-- (BOOL)addFunctionWithDescriptor:(MTLFunctionDescriptor *)d library:(id<MTLLibrary>)l error:(NSError **)e { (void)d; (void)l; if (e) *e = nil; return YES; }
-- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)e { (void)url; if (e) *e = nil; return YES; }
+
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)d
+                                            error:(NSError *__autoreleasing *)e
+{
+    return phx_archive_add_compute_pipeline(_device, d, self, e);
+}
+
+- (BOOL)addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor *)d
+                                           error:(NSError *__autoreleasing *)e
+{
+    return phx_archive_add_render_pipeline(_device, d, self, e);
+}
+
+- (BOOL)addTileRenderPipelineFunctionsWithDescriptor:(MTLTileRenderPipelineDescriptor *)d
+                                               error:(NSError *__autoreleasing *)e
+{
+    (void)d;
+    if (e) *e = nil;
+    return YES;
+}
+
+- (BOOL)addMeshRenderPipelineFunctionsWithDescriptor:(MTLMeshRenderPipelineDescriptor *)d
+                                               error:(NSError *__autoreleasing *)e
+{
+    return phx_archive_add_mesh_pipeline(_device, d, self, e);
+}
+
+- (BOOL)addFunctionWithDescriptor:(MTLFunctionDescriptor *)d
+                          library:(id<MTLLibrary>)l
+                            error:(NSError *__autoreleasing *)e
+{
+    return phx_archive_add_function(_device, d, l, self, e);
+}
+
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError *__autoreleasing *)e
+{
+    if (e) *e = nil;
+    const char *fsPath = (url && url.isFileURL) ? url.fileSystemRepresentation : nullptr;
+    if (!fsPath || fsPath[0] == '\0') {
+        if (e) {
+            *e = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                     code:MTLBinaryArchiveErrorInvalidFile
+                                 userInfo:@{NSLocalizedDescriptionKey: @"serializeToURL: invalid file URL"}];
+        }
+        return NO;
+    }
+
+    NSDictionary<NSString *, NSData *> *snap = nil;
+    if (_lockInit) {
+        pthread_mutex_lock(&_lock);
+        snap = [_entries copy];
+        pthread_mutex_unlock(&_lock);
+    }
+    std::vector<phx_archive_entry_t> ents;
+    ents.reserve(snap.count);
+    for (NSString *k in snap) {
+        NSData *d = snap[k];
+        const char *kutf8 = k.UTF8String;
+        if (!kutf8 || strlen(kutf8) != PHX_SHADER_CACHE_HEX_LEN || !d || d.length == 0u) {
+            continue;
+        }
+        phx_archive_entry_t ent{};
+        memcpy(ent.key_hex, kutf8, PHX_SHADER_CACHE_HEX_LEN + 1u);
+        ent.blob = const_cast<uint8_t *>(static_cast<const uint8_t *>(d.bytes));
+        ent.blob_len = d.length;
+        ents.push_back(ent);
+    }
+
+    const int rc = phx_binary_archive_save_file(fsPath, PHX_COMPILER_CHIP_GFX1103,
+                                                ents.empty() ? nullptr : ents.data(),
+                                                ents.size());
+    if (rc != 0) {
+        if (e) {
+            *e = [NSError errorWithDomain:MTLBinaryArchiveDomain
+                                     code:MTLBinaryArchiveErrorInvalidFile
+                                 userInfo:@{NSLocalizedDescriptionKey:
+                                     [NSString stringWithFormat:@"serializeToURL failed for '%s' (rc=%d)",
+                                                                fsPath, rc]}];
+        }
+        return NO;
+    }
+    return YES;
+}
 
 @end
 
@@ -7034,7 +7215,8 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
 
     const NSUInteger cnt = (desc && desc.functionCount > 0u) ? desc.functionCount : 1u;
     if (cnt > 65536u) return nil;
-    const uint64_t bytes = ((16ull + static_cast<uint64_t>(cnt) * 4ull) + 4095ull) & ~4095ull;
+    const uint64_t bytes = ((static_cast<uint64_t>(PHX_IFT_ENTRIES_OFFSET) +
+                             static_cast<uint64_t>(cnt) * 4ull) + 4095ull) & ~4095ull;
     phx_bo_t *bo = nullptr;
     const int rc = phx_alloc_mtl_bo_for_device(device,
                                                bytes,
@@ -7053,6 +7235,7 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
     _device = device;
     _bo = bo;
     _functionCount = cnt;
+    _boundBuffers = [NSMutableDictionary dictionary];
     _resId = [device phxAllocResId];
     _allocTimeoutGen = device->_gpuTimeoutGen.load(std::memory_order_relaxed);
     _purgeableState = MTLPurgeableStateNonVolatile;
@@ -7061,6 +7244,8 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
 
 - (void)dealloc
 {
+    [_boundBuffers removeAllObjects];
+    _boundBuffers = nil;
     if (_bo && _device) {
         [_device phxRecycleOrFreeBo:_bo storageMode:MTLStorageModeShared timeoutGen:_allocTimeoutGen];
         _bo = nullptr;
@@ -7077,21 +7262,60 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
 
 - (void)setBuffer:(nullable id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-    (void)buffer; (void)offset; (void)index;
+    if (!_bo || !_bo->cpu_ptr || index >= PHX_IFT_MAX_BUFFERS) return;
+    uint64_t va = 0ull;
+    uint64_t sz = 0ull;
+    if (buffer && [(id)buffer isKindOfClass:[PhxMTLBuffer class]]) {
+        PhxMTLBuffer *pb = static_cast<PhxMTLBuffer *>(buffer);
+        const uint64_t baseVa = [pb gpuAddress];
+        if (baseVa != 0ull && offset <= pb->_length) {
+            va = phx_va_canonical(baseVa + static_cast<uint64_t>(offset));
+            sz = static_cast<uint64_t>(pb->_length - offset);
+        }
+    }
+    @synchronized(self) {
+        uint8_t *base = static_cast<uint8_t *>(_bo->cpu_ptr);
+        uint64_t *vas = reinterpret_cast<uint64_t *>(base + PHX_IFT_BUF_VA_OFFSET);
+        uint64_t *sizes = reinterpret_cast<uint64_t *>(base + PHX_IFT_BUF_SIZE_OFFSET);
+        vas[index] = va;
+        sizes[index] = sz;
+        if (buffer) {
+            _boundBuffers[@(index)] = buffer;
+        } else {
+            [_boundBuffers removeObjectForKey:@(index)];
+        }
+    }
 }
 
 - (void)setBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
            offsets:(const NSUInteger [__nonnull])offsets
          withRange:(NSRange)range
 {
-    (void)buffers; (void)offsets; (void)range;
+    if (!buffers || !offsets || range.location >= PHX_IFT_MAX_BUFFERS) return;
+    const NSUInteger n = std::min<NSUInteger>(range.length, PHX_IFT_MAX_BUFFERS - range.location);
+    for (NSUInteger i = 0u; i < n; ++i) {
+        [self setBuffer:buffers[i] offset:offsets[i] atIndex:(range.location + i)];
+    }
 }
 
 - (void)setFunction:(nullable id<MTLFunctionHandle>)function atIndex:(NSUInteger)index
 {
     if (!_bo || !_bo->cpu_ptr || index >= _functionCount) return;
-    uint32_t *entries = static_cast<uint32_t *>(_bo->cpu_ptr) + 4u;
-    entries[index] = function ? 1u : 0u;
+    uint32_t fid = PHX_IFT_ENTRY_NONE;
+    if (function) {
+        if ([(id)function isKindOfClass:[PhxMTLFunctionHandle class]]) {
+            PhxMTLFunctionHandle *fh = static_cast<PhxMTLFunctionHandle *>(function);
+            fid = (fh->_index != PHX_IFT_ENTRY_NONE)
+                      ? fh->_index
+                      : phx_rt_fn_name_id(fh->_name ? fh->_name.UTF8String : nullptr);
+        } else {
+            NSString *nm = function.name;
+            fid = phx_rt_fn_name_id(nm ? nm.UTF8String : nullptr);
+        }
+    }
+    uint32_t *entries = reinterpret_cast<uint32_t *>(
+        static_cast<uint8_t *>(_bo->cpu_ptr) + PHX_IFT_ENTRIES_OFFSET);
+    entries[index] = fid;
 }
 
 - (void)setFunctions:(const id<MTLFunctionHandle> __nullable [__nonnull])functions
@@ -7109,8 +7333,9 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
 {
     (void)signature;
     if (!_bo || !_bo->cpu_ptr || index >= _functionCount) return;
-    uint32_t *entries = static_cast<uint32_t *>(_bo->cpu_ptr) + 4u;
-    entries[index] = 1u;
+    uint32_t *entries = reinterpret_cast<uint32_t *>(
+        static_cast<uint8_t *>(_bo->cpu_ptr) + PHX_IFT_ENTRIES_OFFSET);
+    entries[index] = PHX_IFT_ENTRY_OPAQUE_TRI;
 }
 
 - (void)setOpaqueTriangleIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)signature

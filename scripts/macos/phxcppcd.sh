@@ -18,6 +18,7 @@ RUN_DIR="${G}/.run"
 OFF="${G}/cppc-off"
 STATUS_FILE="${G}/cppc-status"
 STATE_FILE="${G}/daemon-state"
+FLIGHT_LOG="${G}/hang-flight-recorder.log"
 AC_EPP=128
 BATT_EPP=208
 
@@ -42,18 +43,13 @@ write_atomic() {
   mv -f "$tmp" "$path"
 }
 
-# Wait up to 120s for PhxCPPC.kext sysctls (registered ~20s after boot)
-for ((i=0; i<60; i++)); do
-  if sysctl -n debug.phx_cppc_supported >/dev/null 2>&1; then
-    break
-  fi
-  sleep 2
-done
-
+# Do NOT block startup waiting for PhxCPPC.kext (~20s after boot): enter the main loop
+# immediately so DCN zero-copy, async flip, MSI fence IRQ, and AV1 cap arm on frame #1,
+# while PhxCPPC is probed lazily inside the loop as soon as it finishes registering.
 cppc_ok="$(sysctl -n debug.phx_cppc_supported 2>/dev/null || echo 0)"
-if [[ "$cppc_ok" != "1" ]]; then
-  write_atomic "$STATUS_FILE" "unsupported or PhxCPPC not loaded"
-fi
+cppc_status_init=0
+BOOT_SEC="$(sysctl -n kern.boottime 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="sec"){gsub(/[^0-9]/,"",$(i+2)); print $(i+2); exit}}')"
+[[ "$BOOT_SEC" =~ ^[0-9]+$ ]] || BOOT_SEC="$(date +%s)"
 
 last_epp=""
 last_boost=""
@@ -81,6 +77,8 @@ pmset_batt_done=0
 zc_auto_done=0
 surf_gpu_done=0
 prev_ts=""
+last_hang_kills=""
+last_flight_ts=0
 tick=0
 src=""
 
@@ -95,6 +93,11 @@ while :; do
   fi
 
   now_ts="$(date +%s)"
+  up_sec=$((now_ts - BOOT_SEC))
+  # 60-second boot-burst window: keep Battery cold-boot snappy (EPP=128, full GPU boost,
+  # native C1) during macOS login & app startup, then seamlessly enter 3.7W power-save.
+  boot_burst=0
+  [[ "$up_sec" -ge 0 && "$up_sec" -lt 60 ]] && boot_burst=1
   top_sleeps="$(sysctl -n debug.phxs0ix_sleeps 2>/dev/null || echo 0)"
   woke=0
   if [[ ( -n "$prev_ts" && $((now_ts - prev_ts)) -gt 12 ) || ( -n "$prev_sleeps" && "$top_sleeps" != "$prev_sleeps" ) ]]; then
@@ -109,6 +112,13 @@ while :; do
   prev_sleeps="$top_sleeps"
 
   # ---- 1. CPU CPPC / EPP ----
+  if [[ "$cppc_ok" != "1" ]]; then
+    cppc_ok="$(sysctl -n debug.phx_cppc_supported 2>/dev/null || echo 0)"
+    if [[ "$cppc_ok" != "1" && "$cppc_status_init" -eq 0 && "$up_sec" -ge 30 ]]; then
+      write_atomic "$STATUS_FILE" "unsupported or PhxCPPC not loaded"
+      cppc_status_init=1
+    fi
+  fi
   mode="auto"
   epp="$AC_EPP"
   if [[ "$cppc_ok" == "1" && ! -e "$OFF" ]]; then
@@ -130,7 +140,11 @@ while :; do
         ;;
       *)
         mode="auto"
-        [[ "$src" == "ac" ]] && epp="$AC_EPP" || epp="$BATT_EPP"
+        if [[ "$src" == "ac" || "$boot_burst" -eq 1 ]]; then
+          epp="$AC_EPP"
+        else
+          epp="$BATT_EPP"
+        fi
         ;;
     esac
 
@@ -162,7 +176,7 @@ while :; do
   if [[ -r "${CTL}/gfxoff" ]]; then
     read -r gfxoff_req < "${CTL}/gfxoff" || true
   fi
-  if [[ "$gfxoff_req" == "0" || "$gfxoff_req" == "1" ]]; then
+  if [[ ( "$gfxoff_req" == "0" || "$gfxoff_req" == "1" ) ]] && sysctl -n debug.phx_pm_gfxoff >/dev/null 2>&1; then
     if [[ "$gfxoff_req" != "$last_gfxoff" || "$woke" -eq 1 ]]; then
       if [[ "$gfxoff_req" == "1" ]]; then
         # Defer re-enabling GFXOFF on wake while edp-on.sh / wake_vcn() may still hold the DMUB lock
@@ -191,14 +205,21 @@ while :; do
     *) gpucap_req="auto" ;;
   esac
   if [[ "$gpucap_req" == "auto" ]]; then
-    gpucap_target="auto:${src}"
+    if [[ "$boot_burst" -eq 1 && "$src" == "batt" ]]; then
+      gpucap_target="auto:boot"
+    else
+      gpucap_target="auto:${src}"
+    fi
   else
     gpucap_target="$gpucap_req"
   fi
-  if [[ "$gpucap_target" != "$last_gpucap" || "$woke" -eq 1 ]]; then
+  if [[ "$gpucap_target" != "$last_gpucap" || "$woke" -eq 1 ]] && sysctl -n debug.phx_pm_mode >/dev/null 2>&1; then
     case "$gpucap_target" in
       auto:ac)
         sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=50 >/dev/null 2>&1 || true
+        ;;
+      auto:boot)
+        sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=80 >/dev/null 2>&1 || true
         ;;
       auto:batt)
         sysctl -w debug.phx_pm_gfx_max=1200 debug.phx_pm_mode=2 debug.phx_pm_gfxoff_delay_ms=30 >/dev/null 2>&1 || true
@@ -368,7 +389,13 @@ while :; do
     read -r idle_req < "${CTL}/idle-cstate" || true
     idle_val=""
     case "$idle_req" in
-      auto) [[ "$src" == "batt" ]] && idle_val="3" || idle_val="0" ;;
+      auto)
+        if [[ "$src" == "batt" && "$boot_burst" -eq 0 ]]; then
+          idle_val="3"
+        else
+          idle_val="0"
+        fi
+        ;;
       0|1|2|3) idle_val="$idle_req" ;;
     esac
     if [[ -n "$idle_val" && ( "$idle_val" != "$last_idle" || "$woke" -eq 1 ) ]]; then
@@ -547,6 +574,72 @@ while :; do
     esac
   fi
 
+  # ---- 14. Zero-GFXOFF GPU Hang Flight Recorder ----
+  # Captures CP/GRBM/PFP/ME/IH/VCN registers to persistent disk ONLY when kills increments
+  # or a GFX/Compute ring accumulates >= 16 pending fences, so even a forced reboot retains
+  # exact wedge diagnostics. debug.phx_hang_stat and debug.phx_ring_diag NEVER wake GFXOFF;
+  # debug.phx_gcfault_stat is queried ONLY when gc_awake=1.
+  if [[ "$woke" -eq 0 ]]; then
+    fr_hang="$(sysctl -n debug.phx_hang_stat 2>/dev/null || true)"
+    fr_ring="$(sysctl -n debug.phx_ring_diag 2>/dev/null || true)"
+    if [[ -n "$fr_hang" ]]; then
+      fr_kills="${fr_hang#kills=}"
+      fr_kills="${fr_kills%% *}"
+      [[ "$fr_kills" =~ ^[0-9]+$ ]] || fr_kills=0
+      fr_gpend=0
+      fr_cpend=0
+      fr_awake=0
+      if [[ "$fr_ring" == *"gfx("* ]]; then
+        _tmp="${fr_ring#*gfx(}"
+        _tmp="${_tmp#*)}"
+        _gpart="${fr_ring#*gfx(}"
+        _gpart="${_gpart%%)*}"
+        if [[ "$_gpart" == *"pend="* ]]; then
+          fr_gpend="${_gpart#*pend=}"
+          fr_gpend="${fr_gpend%% *}"
+          [[ "$fr_gpend" =~ ^[0-9]+$ ]] || fr_gpend=0
+        fi
+        if [[ "$fr_ring" == *"cmp("* ]]; then
+          _cpart="${fr_ring#*cmp(}"
+          _cpart="${_cpart%%)*}"
+          if [[ "$_cpart" == *"pend="* ]]; then
+            fr_cpend="${_cpart#*pend=}"
+            fr_cpend="${fr_cpend%% *}"
+            [[ "$fr_cpend" =~ ^[0-9]+$ ]] || fr_cpend=0
+          fi
+        fi
+        [[ "$fr_ring" == *"gc_awake=1"* ]] && fr_awake=1
+      fi
+      fr_reason=""
+      if [[ -n "$last_hang_kills" && "$fr_kills" -gt "$last_hang_kills" ]]; then
+        fr_reason="kills:${last_hang_kills}->${fr_kills}"
+      elif [[ ( "$fr_gpend" -ge 16 || "$fr_cpend" -ge 16 ) && $((now_ts - last_flight_ts)) -ge 10 ]]; then
+        fr_reason="pend:gfx=${fr_gpend},cmp=${fr_cpend}"
+      fi
+      last_hang_kills="$fr_kills"
+      if [[ -n "$fr_reason" ]]; then
+        last_flight_ts="$now_ts"
+        if [[ -f "$FLIGHT_LOG" ]]; then
+          fr_sz="$(stat -f '%z' "$FLIGHT_LOG" 2>/dev/null || echo 0)"
+          [[ "$fr_sz" -gt 262144 ]] && mv -f "$FLIGHT_LOG" "${FLIGHT_LOG}.1" 2>/dev/null || true
+        fi
+        fr_irq="$(sysctl -n debug.phx_irq_stat 2>/dev/null || true)"
+        fr_vcn="$(sysctl -n debug.phxvcn_stat 2>/dev/null || true)"
+        fr_fault="(skipped:gc_awake=0)"
+        [[ "$fr_awake" -eq 1 ]] && fr_fault="$(sysctl -n debug.phx_gcfault_stat 2>/dev/null || true)"
+        {
+          printf '=== [%s] FLIGHT_RECORDER reason=%s src=%s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$fr_reason" "$src"
+          printf 'hang:  %s\n' "$fr_hang"
+          printf 'ring:  %s\n' "$fr_ring"
+          printf 'irq:   %s\n' "$fr_irq"
+          printf 'vcn:   %s\n' "$fr_vcn"
+          printf 'fault: %s\n' "$fr_fault"
+        } >> "$FLIGHT_LOG" 2>/dev/null || true
+        sync 2>/dev/null || true
+      fi
+    fi
+  fi
+
   if [[ $((tick % 3)) -eq 0 || "$woke" -eq 1 ]]; then
     cur_boost="$(sysctl -n debug.phx_cppc_boost 2>/dev/null || echo 1)"
     cur_gfxoff="$(sysctl -n debug.phx_pm_gfxoff 2>/dev/null || echo 0)"
@@ -556,5 +649,9 @@ while :; do
   fi
 
   tick=$((tick + 1))
-  sleep 2
+  if [[ "$boot_burst" -eq 1 ]]; then
+    sleep 1
+  else
+    sleep 2
+  fi
 done

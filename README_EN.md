@@ -19,8 +19,8 @@ Built on top of [`luuumi-dev/nullarc`](https://github.com/luuumi-dev/nullarc), [
 
 | Subsystem | Active Components | Measured Live Results on WUJIE 14 (macOS Tahoe `26.7.3`) |
 |---|---|---|
-| **Clean-Room Native Metal 3 Driver (`PhxNativeMetal` M0–M9E, Zero Vulkan)** | `native-metal/` + prebuilt signed `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` (direct GFX11.0.3 PM4 + `air-to-nir` + static Mesa ACO/NIR, **ZERO Vulkan / ZERO RADV / ZERO LLVM**) + `switch_metal_driver.sh` atomic A/B switcher | **Geekbench 7.1.0 Metal `11/11` PASS — `31,304`** ([result](https://browser.geekbench.com/v7/gpu/538940), **`+26.3%` faster than stock RADV `24,780`**); **full `WindowServer` native takeover** (16/16 real Tahoe icon gate PASS); **full Metal 3 advanced features** (M9A ICB / M9B 64 KiB PRT Sparse Textures / M9C GPU Tessellation / M9D native Mesh & Object Shaders / M9E RDNA 3 Hardware Ray Tracing `bvh64_intersect_ray_amd`); **Blender 4.5 EEVEE Next**, **CoreImage / Photo Booth `.cikernel`** (Issue #1 `air.stitching_info` + `bitCodeHash` + `MTLTextureUsageUnknown`), **ToDesk HW video remote** (Apple `_MTLCommandBuffer`-exact handler completion ordering) & **OpenGL-over-Metal** |
-| **Stock RADV Fallback Baseline** | `PhxBringup` **Build 70** + `PhxAccel` + `NVMTLDriver.new` (GFX in-ring VM flush + `PFP_SYNC_ME` + lock-dropping waits + per-queue VMID eviction fixing multi-client/remote-in freezes, SPIR-V barrier fix, upstream perf pack `PR #67/#68/#73/#74/#75 P2`, compute PSO cache, IH v6.0 MSI, S0i3 wake GFXHUB/dual-queue `RELEASE_MEM` probe & multi-workgroup hang recovery) | `2880×1800 @ 120Hz` desktop **`114.4 FPS`**; Geekbench 7.1.0 Metal `24,780` ([result](https://browser.geekbench.com/v7/gpu/532221)); 24-process concurrent VMID thrash + full VCN codecs with 0 hangs / 0 faults; RADV cold `dlopen` `210.5 ms → 2.13 ms` (99× faster); MSI hit **`99.98%`**; Displays Settings `1.27s`; 4K HEIC `6–7.5×` faster |
+| **Clean-Room Native Metal 3 Driver (`PhxNativeMetal` M0–M10B, Zero Vulkan)** | `native-metal/` + prebuilt signed `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` (`v36`, direct GFX11.0.3 PM4 + `air-to-nir` + static Mesa ACO/NIR, **ZERO Vulkan / ZERO RADV / ZERO LLVM**) + `switch_metal_driver.sh` atomic A/B switcher | **Geekbench 7.1.0 Metal `11/11` PASS — `31,304`** ([result](https://browser.geekbench.com/v7/gpu/538940), **`+26.3%` faster than stock RADV `24,780`**); **full `WindowServer` native takeover** (16/16 real Tahoe icon gate PASS); **M10A Unified Memory** (`12 GiB` dynamic working set, zero-CPU-VA `Private` BOs/slabs, sub-page zero-copy `NoCopy`, real `MTLPurgeableState` reclamation) + **M10B full-pipeline `.phxaco` / real `PhxMTLBinaryArchive` + MetalRT dynamic `[[intersection]]` callbacks & 32-bit `extended_limits` masks**; **Blender 4.5.18 LTS Cycles MetalRT (`MAE=0.00/255, PSNR=82.87 dB`, 512×512 32spp warm `4.56s` / `1.09s` HW RT trace) & SW-BVH & EEVEE Next**, **CoreImage / Photo Booth `.cikernel`** (Issue #1), **ToDesk HW video remote**, & **OpenGL-over-Metal** |
+| **Kernel & Stock RADV Fallback Baseline** | `PhxBringup` **Build 74** + `PhxAccel` + `NVMTLDriver.new` (GFX GL2 stale-IB fix `phx_gfx_acquire=3` + exact per-submit `qUsed` queue isolation + GFXOFF-safe cached `gcFaultStat` + `phxcppcd` zero-GFXOFF hang flight-recorder + lock-dropping waits + active-render GFXOFF hold, SPIR-V barrier fix, upstream perf pack `PR #67/#68/#73/#74/#75 P2`, compute PSO cache, IH v6.0 MSI, S0i3 wake GFXHUB/dual-queue `RELEASE_MEM` probe & multi-workgroup hang recovery) | `2880×1800 @ 120Hz` desktop **`114.4 FPS`**; Geekbench 7.1.0 Metal `24,780` ([result](https://browser.geekbench.com/v7/gpu/532221)); 24-process concurrent VMID thrash + full VCN codecs with 0 hangs / 0 faults; RADV cold `dlopen` `210.5 ms → 2.13 ms` (99× faster); MSI hit **`99.98%`**; Displays Settings `1.27s`; 4K HEIC `6–7.5×` faster |
 | **4-Head 4K@60Hz HiDPI & Zero-Copy Scanout** | `PhxAccel.kext` (4-head `DCN_VM_CONTEXT15` zero-copy + off-thread VSYNC-latched async flip + `DSCL0` HiDPI + 120/60Hz + `brightness-probe` 1:1 slider sync + zero-flash wake) + `dmubboot` / `ddcbb` / `local.hdmid` | Built-in eDP `2880×1800@120Hz` + HDMI 2.0 + Dual USB-C DP all **4K@60Hz Retina HiDPI**; scanout flip **`1–6 µs/frame`** (vs `766 µs` SSE, **128–766× faster**), `zc_faults=0`; 1:1 brightness slider & full `0xc000fa00` PWM; zero display-sleep/wake flash (`+7 ms` hardware latch) |
 | **VCN 4.0.2 Full Video Codec Suite (Complete Firmware, Bring-Up & System AV1)** | `hardware-profile/linux-firmware-wujie14/vcn_4_0_2.bin` + `scripts/macos/runtime/vcnup/` + **`scripts/macos/install_vcn.sh`** + `PhxVADriver.bundle` / `AMDRadeonVADriver2.bundle` / `PhxAV1VideoDecoder.bundle` + `PhxAV1Decoder.appex` + `phx_av1` CLI | **One-click complete deployment (firmware + `local.vcnboot` + all 3 VideoToolbox bundles)**; **H.264** 1080p/4K dec & enc (incl. custom 4×4/8×8 scaling-matrix `.MOV` 120/120 bit-exact); **HEVC 8-bit & 10-bit P010** dec & enc (`90–103 fps` 1080p / `52.5 fps` 4K); **VP9 8-bit & 10-bit** MD5 exact (`309 / 227 fps`); **AV1 8-bit & 10-bit** **59/59 AOM MD5 exact** + **native Safari / Chrome / QuickTime / AVFoundation `'av01'` HW decode** |
 | **True Hardware S0i3 Deep Sleep** | `PhxS0ix.kext` **v21.5.0** + `SSDT-DEEPIDLE.aml` + `PhxBringup` **Build 70** + `local.phxs0ixd` + `edp-on.sh` (wake health snapshots) | Pure battery clamshell **`0.34–0.42 W`** (`99.945%` hardware S0i3 residency); 3-display True S0i3 **`141.84 s`** (`WakeTime 0.54–0.74 s`); post-wake `RELEASE_MEM` queue liveness probe + GFXHUB TLB/`CP_DEBUG` restore; single-reveal zero-flash wake; RTC DarkWake block without touching HPET IRQ 8; AC-only `0xAC` lockup fixed; `~8 s` post-wake single-channel Wi-Fi auto-reconnect |
@@ -46,9 +46,9 @@ Built on top of [`luuumi-dev/nullarc`](https://github.com/luuumi-dev/nullarc), [
 
 ## Key Technical Breakthroughs
 
-### 1. Clean-Room Native Metal 3 Driver (`PhxNativeMetal` M0–M9E, GB7 `31,304`) & 512 MiB UMA GPUVM
-- **Zero-Vulkan / Zero-RADV / Zero-LLVM Native Metal Stack** (`native-metal/`, prebuilt signed drop-in at `scripts/macos/build-out/native-metal/NVMTLDriver.bundle`): compiles Apple AIR bitcode via `air-to-nir` + static Mesa NIR/ACO/Addrlib directly to AMD GFX11.0.3 ISA and PM4 command streams. Reaches **Geekbench 7.1.0 Metal `31,304`** (`+26.3%` over stock RADV), passes 16/16 real Tahoe icon verification and full `WindowServer` takeover, supports **all Metal 3 advanced features (M9A ICB / M9B 64 KiB PRT Sparse Textures / M9C GPU Tessellation / M9D native Mesh & Object Shaders / M9E RDNA 3 Hardware Ray Tracing `bvh64_intersect_ray_amd`)**, **Blender 4.5 EEVEE Next**, **CoreImage / Photo Booth `.cikernel`** (Issue #1: `air.stitching_info` reflection, `bitCodeHash` 32B pointer ABI, `MTLTextureUsageUnknown` safe normalization), **ToDesk HW remote rendering** (`_MTLCommandBuffer`-exact handler completion ordering), **OpenGL-over-Metal** (`AppleMetalOpenGLRenderer`), precompiled embedded Seatbelt-sandbox-safe blit/tess/BVH metallibs, Skia `STENCILOPVAL=1` SVG icon fix, and Metal Table 5.4 integer-to-float vertex attribute decoding.
-- **512 MiB UMA Adaptation & Non-Contiguous 4K Page Table Pool** (`scripts/macmini/PhxBringup_wujie14.cpp` Build 70): relocates PSP/TMR/SMU tables clear of the `2880×1800` GOP framebuffer, expands GPUVM to 4,096 non-contiguous 4K page tables (`~8 GiB` VA) with automatic empty-PT reclamation (`kVisTotal=2048 MiB`, `kGttCap=4096 MiB`), implements full Linux-grade GFX ring (`gq[1]`) in-ring VM flush (`pipeline_sync` + `WRITE_DATA(PFP|WR_CONFIRM)` + `WAIT_REG_MEM(PFP, ENG0)` + `PACKET3_PFP_SYNC_ME` + `ACQUIRE_MEM`, `debug.phx_gfx_ringflush=7`), replaces 3s `gpuLock`-held spin loops with lock-dropping MSI-woken waits and per-queue `HwVmid::lastSeq[3]` / `vmidFree(qmask)` isolation (eliminating multi-client/ToDesk remote-in GFX wedges & `WindowServer` watchdog convoys), adds OSSSYS IH v6.0 hardware MSI fence interrupts (`99.98%` hit rate) + kernel IH overflow auto-recovery + looped `SQ_CMD` multi-workgroup hang soft-recovery + post-S0i3 `gcS0i3RestoreIfReset()` GFXHUB recovery & unconditional dual-queue `RELEASE_MEM` wake probe (`debug.phx_wake_fence_ok`), and supports read-only `kIODirectionOut` host-pointer zero-copy (`kPteSysRoFlags`).
+### 1. Clean-Room Native Metal 3 Driver (`PhxNativeMetal` M0–M10B, GB7 `31,304`, Blender Cycles MetalRT) & 512 MiB UMA GPUVM
+- **Zero-Vulkan / Zero-RADV / Zero-LLVM Native Metal Stack** (`native-metal/`, prebuilt signed drop-in at `scripts/macos/build-out/native-metal/NVMTLDriver.bundle`): compiles Apple AIR bitcode via `air-to-nir` + static Mesa NIR/ACO/Addrlib directly to AMD GFX11.0.3 ISA and PM4 command streams. Reaches **Geekbench 7.1.0 Metal `31,304`** (`+26.3%` over stock RADV), passes 16/16 real Tahoe icon verification and full `WindowServer` takeover, implements **M9A–M9E (ICB / Sparse / Tessellation / Mesh & Object / RDNA 3 HW RT)**, **M10A Unified Memory** (`12 GiB` dynamic working set, zero-CPU-VA Private BOs/slabs, sub-page zero-copy `NoCopy`, real `MTLPurgeableState`), and **M10B persistent `.phxaco` + real `PHBA` `PhxMTLBinaryArchive` + MetalRT dynamic `[[intersection(triangle/bounding_box)]]` callbacks & 32-bit `extended_limits` masks**, enabling bit-exact **Blender 4.5.18 LTS Cycles MetalRT (`MAE=0.00/255, PSNR=82.87 dB`, `4.56s` warm / `1.09s` HW RT trace) & SW-BVH & EEVEE Next**, **CoreImage / Photo Booth `.cikernel`** (Issue #1), **ToDesk HW remote rendering**, and **OpenGL-over-Metal**.
+- **512 MiB UMA Adaptation & Non-Contiguous 4K Page Table Pool** (`scripts/macmini/PhxBringup_wujie14.cpp` **Build 74**): relocates PSP/TMR/SMU tables clear of the `2880×1800` GOP framebuffer, expands GPUVM to 4,096 non-contiguous 4K page tables (`~8 GiB` VA) with automatic empty-PT reclamation, fixes GFX GL2 stale-IB fetches (`debug.phx_gfx_acquire=3`, `debug.phx_gfx_ringflush=0`), enforces exact per-submit `qUsed |= qbit` queue isolation, caches `gcFaultStat()` for GFXOFF safety, holds GFXOFF during active renders, pairs with `phxcppcd.sh` zero-GFXOFF hang flight-recorder (`/Users/Shared/gpu/hang-flight-recorder.log`), adds OSSSYS IH v6.0 hardware MSI (`99.98%` hit rate) + IH overflow auto-recovery + looped `SQ_CMD` multi-workgroup hang recovery + post-S0i3 `gcS0i3RestoreIfReset()` & dual-queue `RELEASE_MEM` wake probe, and supports read-only `kIODirectionOut` host-pointer zero-copy (`kPteSysRoFlags`).
 - **SPIR-V Global-Memory Workgroup Barrier Fix** (`scripts/macmini/nvmtl_vk_wujie14.c`): `libnvmtl_translate.dylib` lowers wrapper-inlined `@air.wg.barrier(i32 %0, i32 1)` calls (such as `_Z7barrierj(2)` in Geekbench 7 ORB `sort_keypoints`, `face_descriptors`, `find_min_and_max`) to WorkgroupMemory-only `OpControlBarrier(..., 0x108)`, causing RADV/ACO on RDNA3 to omit `s_waitcnt_vscnt(0)` / `s_waitcnt vmcnt(0)` before `s_barrier`. `nvmtl_spirv_fix_wg_dev_barrier()` promotes barriers in LDS-free compute shaders with writable SSBOs by adding `UniformMemory (0x40)` via fresh SPIR-V constant IDs (zero cost on LDS-tiled shaders), lifting Geekbench 7.1.0 Metal from `10/11 (8,663)` to **`11/11 (24,780)`**.
 - **In-Process Compute PSO Cache, Upstream Perf Pack & Multi-Plane Surface DMA** (`scripts/macmini/NVMTLDevice_wujie14.m`, `NVMTLLibraryLoad_wujie14.m`, `NVMTLObjects_wujie14.m`, `scripts/macos/strip_radv_flat_binds.py`): adds bounded compute PSO reuse (`countLimit=96`), binary SHA-256 function-constant memoization, device-wide `VkPipelineCache`, per-plane host-page import for NV12/P010 video `IOSurface`s, and `mach_vm_read_overwrite` safety for read-only `CoreAnimation` host pointers; integrates upstream `luuumi-dev/nullarc` perf pack (`PR #67/#68/#73/#74/#75 P2`) — pure-Python stripping of `6,601` flat-namespace weak-import binds from `libvulkan_radeon.dylib` (`bind_size 292,776 → 712 B`, cold `dlopen` **`210.5 ms → 2.13 ms`, 99× faster**), in-process `libLLVM.dylib` DCE pre-specialization of `air.static_init` function constants (kill-switch `NVMTL_NO_FC_DCE=1`), immutable `__NSCFString` fix for `nvmtl_air_state` / `visible-link` caches, UMA `res2` migration default OFF + VRAM headroom=0, and async in-command-buffer `IOSurface` host-page upload (`nvmtl_vk_cmd_image_host_upload()`). Cuts 4K HEIC thumbnail latency by `6–7.5×` and System Settings → Displays load time from `~14–30s` to **`1.27s`**.
 
@@ -78,33 +78,72 @@ Built on top of [`luuumi-dev/nullarc`](https://github.com/luuumi-dev/nullarc), [
 >   3. **OEM VBIOS (`vbios.bin`, optional for external displays)**: dump your laptop's own ACPI `VFCT` table under Linux (`/sys/firmware/acpi/tables/VFCT`) and extract the embedded AMD VBIOS image to `/Users/Shared/gpu/hdmi/vbios.bin`.
 >   4. **Unique SMBIOS**: generate your own unique `MacBookPro16,1` SMBIOS via [GenSMBIOS](https://github.com/corpnewt/GenSMBIOS) before booting [`scripts/macos/custom-efi/config.sanitized.plist`](scripts/macos/custom-efi/config.sanitized.plist).
 
+## Prebuilt Signed Artifact Matrix (Matched to `HEAD`)
+
+All first-party binaries below are prebuilt (`x86_64`, `minos 15.0`, `codesign --verify --strict` PASS) and matched to this `HEAD`:
+
+| Component | Version | Exact Repo Path | Verified UUID (prefix) | Target |
+|---|---|---|---|---|
+| **PhxBringup.kext** | **Build 74** | `scripts/macos/build-out/phxs0ix/PhxBringup.kext` | `9FD7FD21` | `EFI/OC/Kexts/PhxBringup.kext` |
+| **PhxAccel.kext** | **Zero-Copy + AV1 + BLON** | `scripts/macos/build-out/ext-display/PhxAccel.kext` | `60C0AB41` | `/Library/Extensions/PhxAccel.kext` (via `kinst.sh`) |
+| **PhxS0ix.kext** | **v21.5.0** | `scripts/macos/build-out/phxs0ix/PhxS0ix.kext` | `6EF7C702` | `EFI/OC/Kexts/PhxS0ix.kext` |
+| **PhxCPPC.kext** | **1.0.3** | `scripts/macos/build-out/phxcppc/PhxCPPC.kext` (mirrored in `custom-efi/Kexts/`) | `DC01E5A8` | `EFI/OC/Kexts/PhxCPPC.kext` |
+| **NVMTLDriver.bundle** | **`PhxNativeMetal` M10B `v36` (Zero Vulkan)** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `44FBB1D7` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/` (via `switch_metal_driver.sh --upgrade-ws`) |
+| **VCN 4.0.2 Suite** | **H.264 / HEVC / VP9 / AV1** | `scripts/macos/build-out/phxva/{PhxVADriver,AMDRadeonVADriver2,PhxAV1VideoDecoder}.bundle` | via `install_vcn.sh` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/` |
+| **WujieBar.app + `phxcppcd.sh`** | **90s canary + 60s boot-burst + hang flight-recorder** | `apps/WujieBar/WujieBar.app` + `scripts/macos/phxcppcd.sh` | `48096E1B` | `/Applications/WujieBar.app` + `/Users/Shared/gpu/phxcppcd.sh` |
+
+---
+
+## AI Assistant & Cross-Batch Installation Boundaries (Read Before Installing!)
+
+> 🤖 **If you are using an AI coding assistant to deploy this repo, enforce these 4 hard rules**:
+
+1. **NEVER reboot or arm M2 in bare `--native` mode — ALWAYS use `--upgrade-ws` (or `--native-windowserver`)!**
+   - `switch_metal_driver.sh --native` is strictly for **live non-reboot app testing** (it swaps the symlink to `PhxNativeMetal` while removing `/Users/Shared/gpu/phx-native-windowserver`).
+   - If you reboot or arm M2 without `/Users/Shared/gpu/phx-native-windowserver`, a fresh `WindowServer` receives `nil` from `PhxNVMTLAlias.mm` and hits `SIGABRT` (`__assert_rtn @ CoreDisplay_CreateDisplayForCGXDisplayDevice`), tripping `phxboot` back to GOP.
+   - **Correct command**: `sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws`.
+2. **AMI (`SBRG / EC0`) vs Insyde (`LPC0 / H_EC`) BIOS Batches**:
+   - The reference WUJIE 14 uses **AMI BIOS** (`_SB.PCI0.SBRG`, `EC0` with `ECS3`, CPUs in BIOS `SSDT2` `_SB.PLTF.C000..C00F`).
+   - **`SSDT-CPUR.aml` MUST remain disabled** on all Phoenix 7840HS boards (Dortania B550/A520 `SSDT-CPUR` hangs `LPC0` boards at PCI).
+   - On **Insyde (`LPC0 / H_EC`)** batches:
+     - Adapt `SSDT-EC-USBX` / `HPET` / `ADP1` / `ALIB` to your own dumped DSDT rather than loading WUJIE 14's `SBRG` `.aml` files verbatim;
+     - Keep `debug.phxs0ix_ec_mods=0` and `debug.phxs0ix_lps0=0` (AMI `EC0`-only; S0i3 does not require EC handshakes on Insyde). If S0i3 blocks on `USB3_1` (`XHC1` under `GP17`), **do NOT D3hot `GP17(0x20)+VGA(0x10/0x80)`** — instead test **`debug.phxs0ix_d3hot=320`** (`0x40+0x100`, D3hot remaining D0 non-VGA endpoints) and verify internal Bluetooth/camera port types (`UsbConnector=255`) in `USBPorts.kext`.
+3. **Respect the 90-Second Post-Boot Canary (`/var/db/phxboot.pending`)**:
+   - After every boot, `phxboot` holds `/var/db/phxboot.pending` for ~90s while monitoring `WindowServer`. Wait until `/var/db/phxboot.pending` disappears before rebooting or testing sleep (otherwise the next boot treats it as a crash and falls back to GOP).
+4. **Run from Repo Root & Back Up EFI**:
+   - Always `cd <repo-root>` first, back up `EFI/OC/config.plist` before editing OpenCore, never modify macOS SSV, never touch FileVault under `amfi=0x80`, and remove `-btleadv*` boot-args before macOS OTA updates.
+
+---
+
 ### Common Deployment Commands
 ```bash
-# 1) Core kernel kexts (PhxBringup B70 / PhxAccel / PhxS0ix v21.5.0 / PhxCPPC 1.0.3)
+# Always run from <repo-root>:
+# 1) Core kernel kexts (PhxBringup Build 74 / PhxAccel / PhxS0ix v21.5.0 / PhxCPPC 1.0.3)
 sudo bash scripts/macos/install_kernel_hardening_b68_v21_4.sh
 sudo bash scripts/macos/install_phxs0ix_v21_5.sh              # PhxS0ix v21.5.0 + idle-cstate=auto
-sudo bash scripts/macos/install_s0i3_wake_backlight_fix.sh    # PhxBringup + PhxAccel brightness-probe + wake health log
-sudo bash scripts/macos/install_phxbringup_b70.sh             # PhxBringup B70 GFX in-ring VM flush + lock-dropping waits
+sudo bash scripts/macos/install_s0i3_wake_backlight_fix.sh    # PhxAccel brightness-probe + wake health snapshots
+sudo bash scripts/macos/install_phxbringup_b73.sh             # Staged PhxBringup Build 74 (GFX GL2 stale-IB + qUsed isolation)
 
 # 2) Complete VCN 4.0.2 HW codec stack (vcn_4_0_2.bin + runtime/vcnup + all 3 VideoToolbox bundles + local.vcnboot, zero SSV edits)
 sudo bash scripts/macos/install_vcn.sh                # H.264 / HEVC 8&10b / VP9 / AV1 + live VCN bring-up
 sudo bash scripts/macos/install_av1_phxaccel.sh       # enable PhxAccel debug.phx_av1_cap + phxcppcd (reboot)
 
-# 3) Clean-Room PhxNativeMetal driver (Zero Vulkan, GB7 31,304; atomic A/B rollback to stock RADV anytime)
-sudo bash scripts/macos/switch_metal_driver.sh --install       # stage prebuilt signed PhxNativeMetal
-sudo bash scripts/macos/switch_metal_driver.sh --native        # apps-only safe mode (WindowServer stays stock)
-sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws    # full system incl. WindowServer (reboot to unify)
+# 3) Clean-Room PhxNativeMetal M10B v36 (Zero Vulkan, GB7 31,304, Blender Cycles MetalRT; instant A/B rollback)
+sudo bash scripts/macos/switch_metal_driver.sh --upgrade-ws    # RECOMMENDED: stages & enables full system incl. WindowServer opt-in
 bash scripts/macos/verify_native_metal_release.sh --quick      # 4-gate health & release check
 # Instant rollback to stock RADV: sudo bash scripts/macos/switch_metal_driver.sh --radv
 
-# 4) (Optional, stock RADV path) Upstream GPU perf pack (PR #67/#68/#73/#74/#75 P2)
-sudo bash scripts/macos/install_upstream_perf_pack.sh
+# 4) Menu bar control center (WujieBar.app + local.phxcppcd + boot-burst + hang flight-recorder)
+sudo bash scripts/macos/install_wujiebar.sh
 
-# 5) Fix Tahoe AppleSystemInfo SIGBUS (System Settings / About This Mac / system_profiler crash, Acidanthera #2575, reboot)
+# 5) (Optional) Launch Blender 4.5+ Cycles MetalRT HW ray tracing (MAE=0.00/255, BinaryArchives=ON)
+bash scripts/macos/launch_blender_cycles_metal.sh
+
+# 6) (Optional) Fix Tahoe AppleSystemInfo SIGBUS (Acidanthera #2575, reboot)
 sudo bash scripts/macos/fix_restrictevents_cpuname.sh
 
-# 6) Menu bar control center (WujieBar.app + local.phxcppcd + one-click health repair)
-sudo bash scripts/macos/install_wujiebar.sh
+# 7) (Optional, stock RADV path only) Upstream GPU perf pack (PR #67/#68/#73/#74/#75 P2)
+sudo bash scripts/macos/install_upstream_perf_pack.sh
 ```
 
 ### Architecture & Safety Boundaries

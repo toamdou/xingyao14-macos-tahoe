@@ -274,6 +274,30 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node) {
             arg.kind = AirArgKind::ViewportIndex;
         } else if (key == "air.primitive_id") {
             arg.kind = AirArgKind::PrimitiveId;
+        } else if (key == "air.user_instance_id") {
+            arg.kind = AirArgKind::UserInstanceId;
+        } else if (key == "air.geometry_id") {
+            arg.kind = AirArgKind::GeometryId;
+        } else if (key == "air.barycentric_coord") {
+            arg.kind = AirArgKind::BarycentricCoord;
+        } else if (key == "air.distance") {
+            arg.kind = AirArgKind::Distance;
+        } else if (key == "air.origin") {
+            arg.kind = AirArgKind::RayOrigin;
+        } else if (key == "air.direction") {
+            arg.kind = AirArgKind::RayDirection;
+        } else if (key == "air.world_space_origin") {
+            arg.kind = AirArgKind::WorldSpaceOrigin;
+        } else if (key == "air.world_space_direction") {
+            arg.kind = AirArgKind::WorldSpaceDirection;
+        } else if (key == "air.min_distance") {
+            arg.kind = AirArgKind::RayMinDistance;
+        } else if (key == "air.max_distance") {
+            arg.kind = AirArgKind::RayMaxDistance;
+        } else if (key == "air.time") {
+            arg.kind = AirArgKind::RayTime;
+        } else if (key == "air.curve_parameter") {
+            arg.kind = AirArgKind::CurveParameter;
         } else if (key == "air.mesh") {
             arg.kind = AirArgKind::Mesh;
             if (i < node.operands.size()) {
@@ -554,6 +578,12 @@ AirOutputMeta parse_output_node(const AirModule &mod, const AirMetadata &node, u
             out.kind = AirOutputKind::ViewportIndex;
         } else if (key == "air.clip_distance") {
             out.kind = AirOutputKind::ClipDistance;
+        } else if (key == "air.accept_intersection") {
+            out.kind = AirOutputKind::AcceptIntersection;
+        } else if (key == "air.continue_search") {
+            out.kind = AirOutputKind::ContinueSearch;
+        } else if (key == "air.distance") {
+            out.kind = AirOutputKind::IntersectionDistance;
         } else if (key == "air.arg_type_name") {
             std::string s;
             if (i < node.operands.size() && md_is_string(mod, node.operands[i], s)) {
@@ -618,8 +648,18 @@ void parse_entry_list(AirModule &mod, const std::string &named_key, AirStage sta
                 }
             }
         }
-        // Check extra entry tags (e.g. air.max_total_threads_per_threadgroup / reqd_workgroup_size)
+        // Check extra entry tags (e.g. air.max_total_threads_per_threadgroup / reqd_workgroup_size / air.triangle)
         for (size_t k = 3; k < entry_md->operands.size(); ++k) {
+            std::string direct_tag;
+            if (md_is_string(mod, entry_md->operands[k], direct_tag)) {
+                if (direct_tag == "air.triangle") ep.intersection_geom = 1u;
+                else if (direct_tag == "air.bounding_box") ep.intersection_geom = 2u;
+                else if (direct_tag == "air.curve") ep.intersection_geom = 3u;
+                else if (direct_tag == "air.instancing" || direct_tag == "air.multi_level_instancing") {
+                    ep.intersection_instancing = true;
+                }
+                continue;
+            }
             const AirMetadata *extra = get_md(mod, entry_md->operands[k]);
             if (!extra || extra->kind != MdKind::Node || extra->operands.empty()) continue;
             std::string tag;
@@ -784,6 +824,7 @@ bool parse_air_metadata(AirModule &mod, std::string &err) {
     parse_entry_list(mod, "air.visible", AirStage::Visible);
     parse_entry_list(mod, "air.object", AirStage::Object);
     parse_entry_list(mod, "air.mesh", AirStage::Mesh);
+    parse_entry_list(mod, "air.intersection", AirStage::Intersection);
 
     return true;
 }
