@@ -24,11 +24,12 @@
 #include <sys/sysctl.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
+#include <mach/vm_param.h>
 
 #include "PhxNativeABI.h"
 #include "../amd/phx_smu_pm.h"
 
-#define PHX_KEXT_BUILD 70u
+#define PHX_KEXT_BUILD 74u
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -48,12 +49,15 @@ static int gHangMs = 3000;
 static int gHangBurstMs = 50;
 static volatile SInt32 gHangKills;
 static volatile SInt32 gHangRecovered;
+static volatile SInt32 gHangAckRecovers;
 static volatile SInt64 gHangPulses;
 static int gHangLastQ = -1;
 static int gHangLastOk = 0;
 static uint32_t gHangLastVmid = 0;
 static uint32_t gHangLastPulses = 0;
 static uint64_t gHangLastSeq = 0;
+static uint32_t gHangLastGrbm = 0, gHangLastGrbm2 = 0, gHangLastCp = 0;
+static uint32_t gHangLastPfpHdr = 0, gHangLastMeHdr = 0, gHangLastEngAck = 0;
 static int phxHangStatSysctl SYSCTL_HANDLER_ARGS;
 SYSCTL_INT(_debug, OID_AUTO, phx_hang_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &gHangMs, 0,
            "ms without progress before a hung submission's waves are killed (0 off)");
@@ -138,17 +142,32 @@ static volatile SInt32 gRingWaits, gRingTimeouts, gVmidWaits, gVmidTimeouts;
 static int gRingFlush = 1;
 SYSCTL_INT(_debug, OID_AUTO, phx_ringflush, CTLFLAG_RW | CTLFLAG_LOCKED, &gRingFlush, 0,
            "1: in-ring VM flush on the compute queue (gfx_v11_0_ring_emit_vm_flush)");
-// debug.phx_gfx_ringflush (default 7): GFX ring in-ring VM flush bitmask (matches Linux amdgpu_vm_flush + emit_mem_sync):
+// debug.phx_gfx_ringflush (default 0, Build 72): opt-in GFX ring in-ring VM flush bitmask.
+// Default 0 relies on synchronous CPU MMIO vmFlushTlb(ENG17) inside GfxGuard under gpuLock (0 timeouts / max 2 us
+// across 200k+ flushes). Build 70/71 defaulted to 7, emitting WAIT_REG_MEM(PFP, ENG0) ~130k/hr without ENG0_SEM;
+// live silicon captures + Linux gmc_v11_0.c:364 proved RLC power/clock-gating clears ENG0_ACK (0x291D) on idle
+// transitions, permanently wedging CP PFP (GRBM_STATUS 0xA800302C).
 //   bit 0 (1): WRITE_DATA(PFP|WR_CONFIRM) CTX_BASE + WAIT_REG_MEM(PFP, ENG0) + PACKET3_PFP_SYNC_ME
-//   bit 1 (2): preceding pipeline_sync (WAIT_REG_MEM on GFX fence) when prior submission still in-flight
-//   bit 2 (4): trailing ACQUIRE_MEM (GCR 0xc3b1) cache flush/invalidate on GFX VM flush
-static int gGfxRingFlush = 7;
+//   bit 1 (2): preceding pipeline_sync (WAIT_REG_MEM FUNC(3)[==] on prior GFX fence)
+//   bit 2 (4): trailing ACQUIRE_MEM (GCR 0xc3b1, 24-bit COHER_SIZE_HI=0x00FFFFFF)
+//   bit 3 (8): wrap ENG0 invalidation with ENG0_SEM (0x28F9) acquire/release (Linux gmc_v11_0_emit_flush_gpu_tlb WA)
+//   bit 4 (16): emit only on VMID context switch (seenCtx != handle), not on every vmMap/vmUnmap (ENG17 already flushed)
+static int gGfxRingFlush = 0;
 SYSCTL_INT(_debug, OID_AUTO, phx_gfx_ringflush, CTLFLAG_RW | CTLFLAG_LOCKED, &gGfxRingFlush, 0,
-           "GFX in-ring VM flush mask: 1=ENG0+PFP_SYNC_ME 2=pipeline_sync 4=ACQUIRE_MEM");
+           "GFX in-ring VM flush mask (default 0): 1=ENG0+PFP_SYNC_ME 2=pipe_sync 4=ACQUIRE_MEM 8=ENG0_SEM 16=ctx_only");
 // debug.phx_compute_acquire (default 1, upstream PR #32): emit 8-dword GFX11 MEC ACQUIRE_MEM before compute IBs
 static int gComputeAcquire = 1;
 SYSCTL_INT(_debug, OID_AUTO, phx_compute_acquire, CTLFLAG_RW | CTLFLAG_LOCKED, &gComputeAcquire, 0,
            "1: emit GFX11 ACQUIRE_MEM (GCR 0xc3b1) before compute INDIRECT_BUFFER packets");
+// debug.phx_gfx_acquire (default 3, Build 73): emit GFX11 CPG ACQUIRE_MEM (GCR 0xc3b1) + PFP_SYNC_ME before GFX IBs.
+// Live Radeon 780M tests proved MTYPE 4 (GL2-cached) + RELEASE_MEM (GL2_WB only) allows CPF/PFP to prefetch stale GL2
+// cache lines from reused GFX IB BOs (even when the IB begins with its own ACQUIRE_MEM), corrupting PM4 packet framing
+// and permanently wedging CP PFP (GRBM=0xA800302C, GRBM2=0x5000000C, CP_STAT=0x80008600, STATUS=0x0).
+//   bit 0 (1): ACQUIRE_MEM (GCR 0xc3b1: GLI/GLM/GLK/GLV/GL1/GL2 inv+wb)
+//   bit 1 (2): trailing PACKET3_PFP_SYNC_ME (stalls PFP/CPF until ME finishes ACQUIRE_MEM before fetching IB)
+static int gGfxAcquire = 3;
+SYSCTL_INT(_debug, OID_AUTO, phx_gfx_acquire, CTLFLAG_RW | CTLFLAG_LOCKED, &gGfxAcquire, 0,
+           "GFX pre-IB cache sync (default 3): 1=ACQUIRE_MEM(0xc3b1) 2=PFP_SYNC_ME");
 static uint32_t gInvMaxUs;
 static IOBufferMemoryDescriptor *gFaultPage;
 static uint32_t gFaultDefApplied;
@@ -166,6 +185,9 @@ SYSCTL_PROC(_debug, OID_AUTO, phx_vmwalk, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_
 static int phxGcFaultStatSysctl SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, phx_gcfault_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, phxGcFaultStatSysctl, "A",
             "GFX hub protection fault registers");
+static int phxRingDiagSysctl SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, phx_ring_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, phxRingDiagSysctl, "A",
+            "GFX/Compute ring pointers and live CP/GRBM status (never wakes GFXOFF)");
 static int phxVcnSysctl SYSCTL_HANDLER_ARGS;
 static int phxVcnStatSysctl SYSCTL_HANDLER_ARGS;
 static int phxMmvmSysctl SYSCTL_HANDLER_ARGS;
@@ -351,13 +373,88 @@ SYSCTL_PROC(_debug, OID_AUTO, phx_prev_wake_diag, CTLTYPE_STRING | CTLFLAG_RD | 
             "Previous boot CMOS 0x76..0x7B PhxBringup wake diagnostics");
 static volatile uint32_t gVmPtMax;
 static volatile SInt32 gVmPtReclaimed, gVmPtExhaust, gVmPtFail;
-static volatile SInt32 gVmBoNoMem, gVmBoNoRes, gVmVaNoMem, gVmHostRo;
+static volatile SInt32 gVmBoNoMem, gVmBoNoRes, gVmVaNoMem, gVmHostRo, gVmWiredCapHit;
+static int gUmaBudgetMb = 0; // 0 = auto 75% of physical RAM (Apple Silicon style); >0 = explicit MiB override
+static volatile uint64_t gTotalWiredBytes = 0;
+SYSCTL_INT(_debug, OID_AUTO, phx_uma_budget_mb, CTLFLAG_RW | CTLFLAG_LOCKED, &gUmaBudgetMb, 0,
+           "Unified Memory GPU budget in MiB (0 = auto 75% of physical RAM)");
+
+struct PhxUmaPools {
+    uint64_t visTotal;
+    uint64_t hiTotal;
+    uint64_t gttCap;
+    uint64_t gttMaxBo;
+    uint64_t hostCap;
+    uint64_t hostMaxBo;
+    uint64_t sysWiredCap;
+};
+
+static inline PhxUmaPools phxUmaPools() {
+    uint64_t phys = max_mem;
+    if (phys < (4ull << 30))
+        phys = 16ull << 30;
+    uint64_t budget = 0;
+    const int ov = gUmaBudgetMb;
+    if (ov > 0) {
+        uint64_t mb = static_cast<uint64_t>(ov);
+        if (mb < 2048ull) mb = 2048ull;
+        if (mb > 49152ull) mb = 49152ull;
+        budget = mb << 20;
+    } else {
+        budget = (phys >= (8ull << 30)) ? ((phys * 3ull) / 4ull) : ((phys * 2ull) / 3ull);
+        if (budget < (4ull << 30)) budget = 4ull << 30;
+        if (budget > (48ull << 30)) budget = 48ull << 30;
+    }
+    budget &= ~((1ull << 20) - 1ull);
+    uint64_t maxBo = (budget * 2ull) / 3ull;
+    if (maxBo < (1ull << 30)) maxBo = 1ull << 30;
+    maxBo &= ~((1ull << 20) - 1ull);
+    uint64_t vis = budget / 3ull;
+    if (vis < (2ull << 30)) vis = 2ull << 30;
+    vis &= ~((1ull << 20) - 1ull);
+    uint64_t sysCap = (phys * 4ull) / 5ull; // 80% physical RAM system-wide wired guard
+    if (sysCap < budget)
+        sysCap = budget;
+    return PhxUmaPools{ vis, vis, budget, maxBo, budget, maxBo, sysCap };
+}
+
+static inline bool phxWiredReserve(uint64_t bytes, uint64_t cap) {
+    uint64_t cur = __atomic_load_n(&gTotalWiredBytes, __ATOMIC_RELAXED);
+    for (;;) {
+        if (bytes > cap || cur > cap - bytes) {
+            OSIncrementAtomic(&gVmWiredCapHit);
+            return false;
+        }
+        if (__atomic_compare_exchange_n(&gTotalWiredBytes, &cur, cur + bytes, true,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return true;
+    }
+}
+
+static inline void phxWiredRelease(uint64_t bytes) {
+    if (!bytes)
+        return;
+    uint64_t cur = __atomic_load_n(&gTotalWiredBytes, __ATOMIC_RELAXED);
+    for (;;) {
+        const uint64_t next = (cur >= bytes) ? (cur - bytes) : 0ull;
+        if (__atomic_compare_exchange_n(&gTotalWiredBytes, &cur, next, true,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return;
+    }
+}
+
 static int phxVmDiagSysctl SYSCTL_HANDLER_ARGS {
-    char buf[192];
+    const PhxUmaPools p = phxUmaPools();
+    const uint64_t wiredMb = __atomic_load_n(&gTotalWiredBytes, __ATOMIC_RELAXED) >> 20;
+    char buf[256];
     snprintf(buf, sizeof(buf),
-             "pt_max=%u pt_reclaimed=%d pt_exhaust=%d pt_fail=%d bo_nomem=%d bo_nores=%d va_nomem=%d host_ro=%d",
+             "pt_max=%u pt_reclaimed=%d pt_exhaust=%d pt_fail=%d bo_nomem=%d bo_nores=%d va_nomem=%d host_ro=%d wired_mb=%llu uma_mb=%llu maxbo_mb=%llu wired_cap_hit=%d",
              gVmPtMax, (int)gVmPtReclaimed, (int)gVmPtExhaust, (int)gVmPtFail,
-             (int)gVmBoNoMem, (int)gVmBoNoRes, (int)gVmVaNoMem, (int)gVmHostRo);
+             (int)gVmBoNoMem, (int)gVmBoNoRes, (int)gVmVaNoMem, (int)gVmHostRo,
+             static_cast<unsigned long long>(wiredMb),
+             static_cast<unsigned long long>(p.gttCap >> 20),
+             static_cast<unsigned long long>(p.gttMaxBo >> 20),
+             (int)gVmWiredCapHit);
     size_t n = 0;
     while (n < sizeof(buf) - 1 && buf[n] != '\0')
         n++;
@@ -388,6 +485,7 @@ static struct sysctl_oid *const kPmOids[] = {
     &sysctl__debug_phx_wake_gbaddr, &sysctl__debug_phx_wake_db,
     &sysctl__debug_phx_wake_stage, &sysctl__debug_phx_wake_fence_ok,
     &sysctl__debug_phx_prev_wake_diag,
+    &sysctl__debug_phx_uma_budget_mb,
     &sysctl__debug_phx_vm_diag,
     &sysctl__debug_phx_irq_fence,
     &sysctl__debug_phx_irq_fallback_us,
@@ -405,8 +503,11 @@ static constexpr uint64_t kPteSysRoFlags = kPteSysFlags & ~0x40ull;    // VALID 
 static constexpr uint64_t kPtAddrMask = 0x0000FFFFFFFFF000ull;
 static constexpr uint32_t kRegCtx0Cntl = 0x28E8, kRegCtx0BaseLo = 0x2953, kRegCtx0StartLo = 0x2973, kRegCtx0EndLo = 0x2993;
 static constexpr uint32_t kRegInvEng17Req = 0x291C, kRegInvEng17Ack = 0x292E;
+static constexpr uint32_t kRegInvEng0Sem = 0x28F9;
 static constexpr uint32_t kRegInvEng0Req = 0x290B, kRegInvEng0Ack = 0x291D;
 static constexpr uint32_t kRegInvEng1Req = 0x290C, kRegInvEng1Ack = 0x291E;
+static constexpr uint32_t kRegCpStat = 0x21A0, kRegCpMeHeaderDump = 0x21A1, kRegCpPfpHeaderDump = 0x21A2;
+static constexpr uint32_t kRegCpGfxHqdRptr = 0x30E8, kRegCpGfxHqdWptr = 0x30F1;
 static volatile UInt32 gSysctlUp;
 
 // psp_gfx_rb_frame (64 B) — the ring entry the PSP reads. Only 5 fields are set; the rest stay zero
@@ -424,15 +525,8 @@ static_assert(sizeof(PhxGfxRbFrame) == 64, "PhxGfxRbFrame must be 64 B");
 static constexpr uint32_t kGbAddrConfig = 0x00000242;
 static constexpr uint32_t kGcVersion = (11u << 16) | (0u << 8) | 1u;
 
-// Pools reported to RADV. E1 backs every BO with system memory, so these are budgets, not hardware:
-// BAR0 is 256 MiB on this machine, the UMA carve-out 6 GiB.
-static constexpr uint64_t kVisTotal = 2048ull << 20;
-static constexpr uint64_t kHiTotal = 2048ull << 20;
-static constexpr uint64_t kGttCap = 4096ull << 20;
-static constexpr uint64_t kGttMaxBo = 1024ull << 20;
-static constexpr uint64_t kHostCap = 4096ull << 20, kHostMaxBo = 1024ull << 20;   // host imports, per client
 static constexpr uint64_t kVaMask = (1ull << 48) - 1;
-static constexpr int kMaxMaps = 8192;
+static constexpr int kMaxMaps = 16384;
 
 static bool vaCanonical(uint64_t va) {
     uint64_t top = va >> 47;
@@ -473,13 +567,15 @@ public:
     void vmidFree(uint32_t vmid, uint64_t lastSeq, uint32_t qmask = 7u);
     IOReturn vmMap(uint32_t vmid, uint64_t va, IOMemoryDescriptor *md, uint64_t off, uint64_t size, bool readOnly = false);
     IOReturn vmUnmap(uint32_t vmid, uint64_t va, uint64_t size);
-    IOReturn gpuSubmit(uint32_t vmid, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seq);
+    IOReturn gpuSubmit(uint32_t vmid, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seq, uint32_t *qbitOut = nullptr);
     uint64_t gpuRetired() const { return gpuRetiredMask(7); }
     // the same over a subset of the queues (bit 0 compute, 1 gfx, 2 VCN): a client waits only on queues it used, so
     // a slow video job no longer holds WindowServer's waits back
     uint64_t gpuRetiredMask(uint32_t qmask) const;
+    bool waitSeqBounded(uint64_t target, uint32_t qmask, uint32_t maxMs) const;
     void faultDefaultOn();
     int gcFaultStat(char *b, size_t n);
+    int ringDiag(char *b, size_t n) const;
     int vmWalk(char *b, size_t n);
     int vcnCtl(int v);
     int vcnStat(char *b, size_t n);
@@ -615,9 +711,9 @@ private:
     // ninth got no device (2026-10-20). A context's handle is its index + 1.
     // A context's page tables, in wired non-contiguous 64 KiB chunks (4 KiB GPU PT pages indexed via ptPhys/ptHash)
     // with empty intermediate/leaf table reclamation on unmap. Table 0 is the root.
-    static constexpr uint32_t kPtChunkBytes = 64u << 10, kPtChunkPages = kPtChunkBytes / 4096, kPtChunks = 256;
-    static constexpr uint32_t kPtMaxPages = kPtChunks * kPtChunkPages; // 4096 tables = 8 GiB live VA
-    static constexpr uint32_t kPtHashSize = kPtMaxPages * 2;           // 8192 slots, load <= 0.5
+    static constexpr uint32_t kPtChunkBytes = 64u << 10, kPtChunkPages = kPtChunkBytes / 4096, kPtChunks = 512;
+    static constexpr uint32_t kPtMaxPages = kPtChunks * kPtChunkPages; // 8192 tables = 16 GiB live VA
+    static constexpr uint32_t kPtHashSize = kPtMaxPages * 2;           // 16384 slots, load <= 0.5
     struct VmCtx {
         IOBufferMemoryDescriptor *chunk[kPtChunks];
         uint64_t *ptPhys;                 // [kPtMaxPages], lazily allocated in vmidAlloc, freed in stop
@@ -657,6 +753,7 @@ private:
     volatile SInt32 hangActive{0};
     static void hangTick(thread_call_param_t self, thread_call_param_t);
     void hangCheck();
+    bool tryRecoverLostAck(const GpuQueue &q, uint64_t targetSeq, const uint32_t *candVmid, uint32_t nCand);
     uint32_t killWavesBurst(const GpuQueue &q, uint64_t targetSeq, uint32_t vmid, bool all, uint32_t expectedGen, bool *recoveredOut, int budgetMsOverride = 0);
     // SMU 13.0.4 power management (debug.phx_pm_*): metrics telemetry and the GFX clock policy, on their own timer
     thread_call_t pmCall{nullptr};
@@ -702,6 +799,9 @@ private:
     bool     gcSnapValid{false};
     uint32_t gcSavedHub[26]{};
     uint32_t gcSavedCp[5]{};
+    bool     gcFaultSnapValid{false};
+    uint32_t gcFaultCntlSnap{0}, gcFaultDefHiSnap{0}, gcFaultDefLoSnap{0};
+    uint32_t gcFaultStatusSnap{0}, gcFaultAddrHiSnap{0}, gcFaultAddrLoSnap{0};
     uint32_t dropAllVmidsLocked();
     void     gcS0i3Save();
     bool     gcS0i3RestoreIfReset();
@@ -947,11 +1047,13 @@ void PhxBringup::stop(IOService *provider) {
         sysctl_unregister_oid(&sysctl__debug_phx_hang_burst_ms);
         sysctl_unregister_oid(&sysctl__debug_phx_hang_kills);
         sysctl_unregister_oid(&sysctl__debug_phx_hang_stat);
+        sysctl_unregister_oid(&sysctl__debug_phx_ring_diag);
         sysctl_unregister_oid(&sysctl__debug_phx_mmflush_all);
         sysctl_unregister_oid(&sysctl__debug_phx_wait_us);
         sysctl_unregister_oid(&sysctl__debug_phx_ringflush);
         sysctl_unregister_oid(&sysctl__debug_phx_gfx_ringflush);
         sysctl_unregister_oid(&sysctl__debug_phx_compute_acquire);
+        sysctl_unregister_oid(&sysctl__debug_phx_gfx_acquire);
         sysctl_unregister_oid(&sysctl__debug_phx_vmwalk_vmid);
         sysctl_unregister_oid(&sysctl__debug_phx_vmwalk_va);
         sysctl_unregister_oid(&sysctl__debug_phx_vmwalk);
@@ -1352,7 +1454,7 @@ IOReturn PhxBringup::setPowerState(unsigned long ordinal, IOService *whichDevice
                 }
                 if (disallowOk) {
                     gfxOffAllowed = false;
-                    gfxLastUse = mach_absolute_time();
+                    __atomic_store_n(&gfxLastUse, mach_absolute_time(), __ATOMIC_RELEASE);
                     gPm.gfxWakes++;
                     gPm.gfxoffState = 2;
                 }
@@ -1760,7 +1862,7 @@ static inline void flushLine(const volatile void *p) {
 uint32_t PhxBringup::ptIndex(const VmCtx &c, uint64_t phys) const {
     if (!c.ptHash || !c.ptPhys || !phys)
         return kPtMaxPages;
-    uint32_t h = static_cast<uint32_t>(((phys >> 12) * 0x9E3779B97F4A7C15ull) >> 51) & (kPtHashSize - 1);
+    uint32_t h = static_cast<uint32_t>(((phys >> 12) * 0x9E3779B97F4A7C15ull) >> 50) & (kPtHashSize - 1);
     for (uint32_t probe = 0; probe < kPtHashSize; probe++) {
         const uint16_t slot = c.ptHash[(h + probe) & (kPtHashSize - 1)];
         if (slot == 0)
@@ -1819,7 +1921,7 @@ uint64_t PhxBringup::ptTablePhys(VmCtx &c, uint32_t i) {
             const uint32_t idx = base + j;
             const uint64_t pa = segPhys[j];
             c.ptPhys[idx] = pa;
-            uint32_t h = static_cast<uint32_t>(((pa >> 12) * 0x9E3779B97F4A7C15ull) >> 51) & (kPtHashSize - 1);
+            uint32_t h = static_cast<uint32_t>(((pa >> 12) * 0x9E3779B97F4A7C15ull) >> 50) & (kPtHashSize - 1);
             for (uint32_t probe = 0; probe < kPtHashSize; probe++) {
                 uint16_t &slot = c.ptHash[(h + probe) & (kPtHashSize - 1)];
                 if (slot == 0) {
@@ -2124,7 +2226,7 @@ void PhxBringup::vmidFree(uint32_t handle, uint64_t lastSeq, uint32_t qmask) {
                 const uint64_t pa = c.ptPhys[j];
                 if (!pa)
                     continue;
-                uint32_t h = static_cast<uint32_t>(((pa >> 12) * 0x9E3779B97F4A7C15ull) >> 51) & (kPtHashSize - 1);
+                uint32_t h = static_cast<uint32_t>(((pa >> 12) * 0x9E3779B97F4A7C15ull) >> 50) & (kPtHashSize - 1);
                 for (uint32_t probe = 0; probe < kPtHashSize; probe++) {
                     uint16_t &slot = c.ptHash[(h + probe) & (kPtHashSize - 1)];
                     if (slot == 0) {
@@ -2400,7 +2502,50 @@ uint64_t PhxBringup::gpuRetiredMask(uint32_t qmask) const {
     return r;
 }
 
-IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seqOut) {
+bool PhxBringup::waitSeqBounded(uint64_t target, uint32_t qmask, uint32_t maxMs) const {
+    if (!target || !gpuReady())
+        return true;
+    if (gpuRetiredMask(qmask) >= target)
+        return true;
+    const uint64_t maxNs = static_cast<uint64_t>(maxMs) * 1000000ull;
+    const uint64_t t0 = mach_absolute_time();
+    uint64_t waited = 0;
+    for (uint64_t polls = 0; waited < maxNs; polls++) {
+        if (gpuRetiredMask(qmask) >= target)
+            return true;
+        if (irqFenceActive() && ((qmask & 3u) != 0) && gWaitLock) {
+            const int fbRaw = gIrqFallbackUs;
+            uint32_t fbUs = static_cast<uint32_t>(fbRaw < 250 ? 250 : (fbRaw > 50000 ? 50000 : fbRaw));
+            const uint64_t remNs = maxNs > waited ? (maxNs - waited) : 0;
+            const uint64_t remUs = (remNs + 999ull) / 1000ull;
+            if (remUs && remUs < fbUs)
+                fbUs = static_cast<uint32_t>(remUs);
+            IOLockLock(gWaitLock);
+            if (gpuRetiredMask(qmask) >= target) {
+                IOLockUnlock(gWaitLock);
+                return true;
+            }
+            uint64_t dl;
+            clock_interval_to_deadline(fbUs, kMicrosecondScale, &dl);
+            IOLockSleepDeadline(gWaitLock, &gWaitEvent, *reinterpret_cast<AbsoluteTime *>(&dl), THREAD_UNINT);
+            IOLockUnlock(gWaitLock);
+        } else if (polls < 2) {
+            IODelay(50);
+        } else if (gWaitLock) {
+            uint64_t dl;
+            clock_interval_to_deadline(500, kMicrosecondScale, &dl);
+            IOLockLock(gWaitLock);
+            IOLockSleepDeadline(gWaitLock, &gWaitEvent, *reinterpret_cast<AbsoluteTime *>(&dl), THREAD_UNINT);
+            IOLockUnlock(gWaitLock);
+        } else {
+            IOSleep(1);
+        }
+        absolutetime_to_nanoseconds(mach_absolute_time() - t0, &waited);
+    }
+    return gpuRetiredMask(qmask) >= target;
+}
+
+IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seqOut, uint32_t *qbitOut) {
     if (!gpuLock)
         return kIOReturnNotReady;
     uint64_t tStart = mach_absolute_time();
@@ -2424,9 +2569,9 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
             return kIOReturnNotReady;
         }
         GpuQueue &q = *qp;
-        // +34 on gfx: pipeline_sync (7) + WRITE_DATA x2 (10) + WAIT_REG_MEM ENG0 (7) + PFP_SYNC_ME (2) + ACQUIRE_MEM (8)
+        // +56 on gfx: optional vm_flush (46) + ACQUIRE_MEM (8) + PFP_SYNC_ME (2)
         // +25 on compute: WRITE_DATA x2 (10) + WAIT_REG_MEM ENG1 (7) + ACQUIRE_MEM (8)
-        const uint32_t need = n * 4u + 8u + (q.gfx ? 34u : 25u);
+        const uint32_t need = n * 4u + 8u + (q.gfx ? 56u : 25u);
         if (need + 16u > q.ringDw) {
             IOLockUnlock(gpuLock);
             return kIOReturnBadArgument;
@@ -2469,12 +2614,12 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
     const uint64_t fenceMc = fbMcBase + q.fenceOff;
     uint32_t k = 0;
     if (q.gfx && (gGfxRingFlush & 1)) {
-        // Linux amdgpu_vm_flush + gfx_v11_0_ring_emit_vm_flush + gfx_v11_0_emit_mem_sync on the GFX queue (ENG0, PFP):
-        // without in-ring CTX_BASE + ENG0 TLB invalidation + PFP_SYNC_ME, heavy VMID thrashing / vmMap bursts cause
-        // GFX CP PFP to fetch IBs through stale UTCL1/L2 translations and permanently wedge the GFX ring.
+        // Opt-in GFX in-ring VM flush (disabled by default in Build 72: see gGfxRingFlush comment).
         VmCtx &c = vm[handle - 1];
         const uint32_t vi = vmid - kFirstUserVmid;
-        if (q.seenCtx[vi] != handle || q.seenGen[vi] != c.gen) {
+        const bool needFlush = (gGfxRingFlush & 16) ? (q.seenCtx[vi] != handle)
+                                                    : (q.seenCtx[vi] != handle || q.seenGen[vi] != c.gen);
+        if (needFlush) {
             if ((gGfxRingFlush & 2) && q.tail != q.head) {
                 const uint64_t prevSeq = q.fseq[(q.tail - 1u) & 63u];
                 ringPut(q, k++, 0xC0053C00u);                      // WAIT_REG_MEM: pipeline_sync on prior GFX fence
@@ -2484,6 +2629,15 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
                 ringPut(q, k++, static_cast<uint32_t>(prevSeq));
                 ringPut(q, k++, 0xFFFFFFFFu);
                 ringPut(q, k++, 0x00000004u);
+            }
+            if (gGfxRingFlush & 8) {
+                ringPut(q, k++, 0xC0053C00u);                      // WAIT_REG_MEM: acquire ENG0_SEM (read==1)
+                ringPut(q, k++, 0x00000103u);                      // ENGINE(1)[PFP] | OP(0) | MEM_SPACE(0)[reg] | FUNC(3)[==]
+                ringPut(q, k++, kRegInvEng0Sem);
+                ringPut(q, k++, 0u);
+                ringPut(q, k++, 1u);
+                ringPut(q, k++, 1u);
+                ringPut(q, k++, 0x20u);
             }
             const uint64_t base = c.phys | 3ull;
             ringPut(q, k++, 0xC0033700u);                          // WRITE_DATA, dst register, engine PFP | WR_CONFIRM
@@ -2503,9 +2657,16 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
             ringPut(q, k++, 0x00F80000u | (1u << vmid));
             ringPut(q, k++, 1u << vmid);
             ringPut(q, k++, 0x20u);
+            if (gGfxRingFlush & 8) {
+                ringPut(q, k++, 0xC0033700u);                      // WRITE_DATA: release ENG0_SEM (=0)
+                ringPut(q, k++, 0x40100000u);
+                ringPut(q, k++, kRegInvEng0Sem);
+                ringPut(q, k++, 0u);
+                ringPut(q, k++, 0u);
+            }
             ringPut(q, k++, 0xC0004200u);                          // PACKET3_PFP_SYNC_ME (mandatory on GFX11 GFX ring)
             ringPut(q, k++, 0x00000000u);
-            if (gGfxRingFlush & 4) {
+            if ((gGfxRingFlush & 4) && !(gGfxAcquire & 1)) {
                 ringPut(q, k++, 0xC0065800u);                      // gfx_v11_0_emit_mem_sync (ACQUIRE_MEM, GCR 0xc3b1)
                 ringPut(q, k++, 0x00000000u);
                 ringPut(q, k++, 0xFFFFFFFFu);
@@ -2514,6 +2675,8 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
                 ringPut(q, k++, 0x00000000u);
                 ringPut(q, k++, 0x0000000Au);
                 ringPut(q, k++, 0x0000C3B1u);
+                ringPut(q, k++, 0xC0004200u);                      // PACKET3_PFP_SYNC_ME after ACQUIRE_MEM
+                ringPut(q, k++, 0x00000000u);
             }
             q.seenCtx[vi] = handle;
             q.seenGen[vi] = c.gen;
@@ -2549,6 +2712,22 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
             q.seenCtx[vi] = handle;
             q.seenGen[vi] = c.gen;
             OSIncrementAtomic(&gRingFlushes);
+        }
+    }
+    if (q.gfx && (gGfxAcquire & 1)) {
+        // Build 73: GFX11 CPG ACQUIRE_MEM (GCR 0xc3b1: GLI/GLM/GLK/GLV/GL1/GL2 inv+wb) + PFP_SYNC_ME before reused
+        // GFX IBs so CPF/PFP never prefetches stale GL2 cache lines from prior IBs or CPU-written ring/shared BOs.
+        ringPut(q, k++, 0xC0065800u);
+        ringPut(q, k++, 0x00000000u);
+        ringPut(q, k++, 0xFFFFFFFFu);
+        ringPut(q, k++, 0x00FFFFFFu);
+        ringPut(q, k++, 0x00000000u);
+        ringPut(q, k++, 0x00000000u);
+        ringPut(q, k++, 0x0000000Au);
+        ringPut(q, k++, 0x0000C3B1u);
+        if (gGfxAcquire & 2) {
+            ringPut(q, k++, 0xC0004200u);                          // PACKET3_PFP_SYNC_ME
+            ringPut(q, k++, 0x00000000u);
         }
     }
     if (!q.gfx && gComputeAcquire) {
@@ -2604,8 +2783,11 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
     hdpFlush();
     __asm__ __volatile__("mfence" ::: "memory");
     *reinterpret_cast<volatile uint64_t *>(doorbellMap->getVirtualAddress() + q.dbByte) = q.wptr;
+    __atomic_store_n(&gfxLastUse, mach_absolute_time(), __ATOMIC_RELEASE);
     IOLockUnlock(gpuLock);
     *seqOut = seq;
+    if (qbitOut)
+        *qbitOut = q.gfx ? 2u : 1u;
     return kIOReturnSuccess;
 }
 
@@ -2638,7 +2820,14 @@ void PhxBringup::faultDefaultOn() {
     for (int i = 0; i < 1000 && !(rreg(kRegInvEng17Ack) & 1u); i++)
         IODelay(1);
     gFaultDefApplied++;
-    IOLog("PhxBringup: GFX fault default page 0x%llx, FAULT_CNTL 0x%x\n", pa, rreg(kRegFaultCntl));
+    gcFaultCntlSnap   = rreg(kRegFaultCntl);
+    gcFaultDefHiSnap  = rreg(kRegFaultDefHi);
+    gcFaultDefLoSnap  = rreg(kRegFaultDefLo);
+    gcFaultStatusSnap = rreg(kRegFaultStatus);
+    gcFaultAddrHiSnap = rreg(kRegFaultAddrHi);
+    gcFaultAddrLoSnap = rreg(kRegFaultAddrLo);
+    gcFaultSnapValid  = true;
+    IOLog("PhxBringup: GFX fault default page 0x%llx, FAULT_CNTL 0x%x\n", pa, gcFaultCntlSnap);
 }
 
 int PhxBringup::vmWalk(char *b, size_t n) {
@@ -2684,11 +2873,44 @@ int PhxBringup::vmWalk(char *b, size_t n) {
 int PhxBringup::gcFaultStat(char *b, size_t n) {
     if (!mmio || !gpuReady())
         return snprintf(b, n, "gpu not ready");
-    GfxGuard awake(this);
-    const uint32_t st = rreg(kRegFaultStatus);
+    // Never wake GC out of GFXOFF just for periodic telemetry polling (e.g. WujieBar every 2 s):
+    // no GPU work can fault while GFXOFF is active, so reuse the last awake register snapshot.
+    // When GC is awake, pin gfxRef briefly without bumping gfxLastUse so idle GFXOFF entry is unaffected.
+    bool readLive = false;
+    if (gfxLock) {
+        IOLockLock(gfxLock);
+        if (!gfxOffAllowed) {
+            gfxRef++;
+            readLive = true;
+        }
+        IOLockUnlock(gfxLock);
+    }
+    if (readLive) {
+        gcFaultCntlSnap   = rreg(kRegFaultCntl);
+        gcFaultDefHiSnap  = rreg(kRegFaultDefHi);
+        gcFaultDefLoSnap  = rreg(kRegFaultDefLo);
+        gcFaultStatusSnap = rreg(kRegFaultStatus);
+        gcFaultAddrHiSnap = rreg(kRegFaultAddrHi);
+        gcFaultAddrLoSnap = rreg(kRegFaultAddrLo);
+        gcFaultSnapValid  = true;
+        IOLockLock(gfxLock);
+        if (gfxRef > 0)
+            gfxRef--;
+        IOLockUnlock(gfxLock);
+    } else if (!gcFaultSnapValid) {
+        GfxGuard awake(this);
+        gcFaultCntlSnap   = rreg(kRegFaultCntl);
+        gcFaultDefHiSnap  = rreg(kRegFaultDefHi);
+        gcFaultDefLoSnap  = rreg(kRegFaultDefLo);
+        gcFaultStatusSnap = rreg(kRegFaultStatus);
+        gcFaultAddrHiSnap = rreg(kRegFaultAddrHi);
+        gcFaultAddrLoSnap = rreg(kRegFaultAddrLo);
+        gcFaultSnapValid  = true;
+    }
+    const uint32_t st = gcFaultStatusSnap;
     return snprintf(b, n, "applied %u; FAULT_CNTL 0x%08x DEFAULT 0x%x_%08x; STATUS 0x%08x (vmid %u cid %u rw %u) ADDR 0x%x_%08x (page); tlb flushes %d stale-ack %d timeouts %d max %u us; ring flushes %d gfx %d; waits ring %d/%d vmid %d/%d",
-                    gFaultDefApplied, rreg(kRegFaultCntl), rreg(kRegFaultDefHi), rreg(kRegFaultDefLo), st, (st >> 20) & 15,
-                    (st >> 9) & 0x1ff, (st >> 18) & 1, rreg(kRegFaultAddrHi), rreg(kRegFaultAddrLo), (int)gInvCount, (int)gInvStaleAck,
+                    gFaultDefApplied, gcFaultCntlSnap, gcFaultDefHiSnap, gcFaultDefLoSnap, st, (st >> 20) & 15,
+                    (st >> 9) & 0x1ff, (st >> 18) & 1, gcFaultAddrHiSnap, gcFaultAddrLoSnap, (int)gInvCount, (int)gInvStaleAck,
                     (int)gInvTimeouts, gInvMaxUs, (int)gRingFlushes, (int)gGfxRingFlushes,
                     (int)gRingWaits, (int)gRingTimeouts, (int)gVmidWaits, (int)gVmidTimeouts);
 }
@@ -3372,14 +3594,61 @@ static int phxIrqStatSysctl SYSCTL_HANDLER_ARGS {
 }
 
 static int phxHangStatSysctl SYSCTL_HANDLER_ARGS {
-    char b[256];
+    char b[384];
     const int len = snprintf(
         b, sizeof b,
-        "kills=%d recovered=%d pulses=%lld burst_ms=%d last_q=%d last_seq=%llu last_vmid=%u last_pulses=%u last_ok=%d",
-        static_cast<int>(gHangKills), static_cast<int>(gHangRecovered),
+        "kills=%d recovered=%d ack_recovers=%d pulses=%lld burst_ms=%d last_q=%d last_seq=%llu last_vmid=%u last_pulses=%u last_ok=%d grbm=0x%08x grbm2=0x%08x cp=0x%08x pfp_hdr=0x%08x me_hdr=0x%08x eng_ack=0x%08x",
+        static_cast<int>(gHangKills), static_cast<int>(gHangRecovered), static_cast<int>(gHangAckRecovers),
         static_cast<long long>(gHangPulses), gHangBurstMs,
         gHangLastQ, static_cast<unsigned long long>(gHangLastSeq),
-        gHangLastVmid, gHangLastPulses, gHangLastOk);
+        gHangLastVmid, gHangLastPulses, gHangLastOk,
+        gHangLastGrbm, gHangLastGrbm2, gHangLastCp, gHangLastPfpHdr, gHangLastMeHdr, gHangLastEngAck);
+    const size_t outLen = (len > 0 && static_cast<size_t>(len) < sizeof b) ? static_cast<size_t>(len) : (sizeof b - 1);
+    return SYSCTL_OUT(req, b, outLen + 1);
+}
+
+int PhxBringup::ringDiag(char *b, size_t n) const {
+    if (!b || n == 0)
+        return 0;
+    const GpuQueue &c = gq[0], &g = gq[1];
+    const uint64_t cf = c.ready ? queueFence(c) : 0ull;
+    const uint64_t gf = g.ready ? queueFence(g) : 0ull;
+    const uint32_t cPend = c.ready ? (c.tail - c.head) : 0u;
+    const uint32_t gPend = g.ready ? (g.tail - g.head) : 0u;
+    uint64_t gOldSeq = 0ull;
+    uint32_t gOldVmid = 0u;
+    if (g.ready && gPend > 0u) {
+        const uint32_t s = g.head & 63u;
+        gOldSeq = g.fseq[s];
+        gOldVmid = g.fvmid[s];
+    }
+    uint32_t grbm = 0u, grbm2 = 0u, cpStat = 0u, pfpHdr = 0u, meHdr = 0u;
+    uint32_t hqdR = 0u, hqdW = 0u, eng0Ack = 0u, eng1Ack = 0u, eng0Rng = 0u;
+    const bool gcAwake = (mmio && !suspended && !isSleeping && gPm.gfxoffState == 2);
+    if (gcAwake) {
+        grbm = rreg(0x2004u);
+        grbm2 = rreg(0x2002u);
+        cpStat = rreg(kRegCpStat);
+        meHdr = rreg(kRegCpMeHeaderDump);
+        pfpHdr = rreg(kRegCpPfpHeaderDump);
+        hqdR = rreg(kRegCpGfxHqdRptr);
+        hqdW = rreg(kRegCpGfxHqdWptr);
+        eng0Ack = rreg(kRegInvEng0Ack);
+        eng1Ack = rreg(kRegInvEng1Ack);
+        eng0Rng = rreg(0x292Fu);
+    }
+    return snprintf(
+        b, n,
+        "gfx(r=%d pend=%u wptr=%llu done=%llu f=%llu old=%llu/v%u) cmp(r=%d pend=%u f=%llu) gc_awake=%d grbm=0x%08x grbm2=0x%08x cp=0x%08x pfp_hdr=0x%08x me_hdr=0x%08x hqd=0x%x/0x%x eng0_ack=0x%08x eng1_ack=0x%08x eng0_rng=0x%08x",
+        g.ready ? 1 : 0, gPend, (unsigned long long)g.wptr, (unsigned long long)g.doneEnd,
+        (unsigned long long)gf, (unsigned long long)gOldSeq, gOldVmid,
+        c.ready ? 1 : 0, cPend, (unsigned long long)cf,
+        gcAwake ? 1 : 0, grbm, grbm2, cpStat, pfpHdr, meHdr, hqdR, hqdW, eng0Ack, eng1Ack, eng0Rng);
+}
+
+static int phxRingDiagSysctl SYSCTL_HANDLER_ARGS {
+    char b[512];
+    const int len = gPhx ? gPhx->ringDiag(b, sizeof b) : snprintf(b, sizeof b, "no PhxBringup");
     const size_t outLen = (len > 0 && static_cast<size_t>(len) < sizeof b) ? static_cast<size_t>(len) : (sizeof b - 1);
     return SYSCTL_OUT(req, b, outLen + 1);
 }
@@ -3469,6 +3738,12 @@ void PhxBringup::hangCheck() {
                 hitVmid = candVmid[c];
                 totalPulses += killWavesBurst(q, targetSeq, candVmid[c], false, candGen[c], &ok, sliceMs);
             }
+            bool ackRecovered = false;
+            if (!ok) {
+                ackRecovered = tryRecoverLostAck(q, targetSeq, candVmid, nCand);
+                if (ackRecovered)
+                    ok = true;
+            }
             const uint64_t after = mach_absolute_time();
             q.killedSeq = targetSeq;
             q.killedAll = false;
@@ -3484,12 +3759,20 @@ void PhxBringup::hangCheck() {
                 q.lastProgress = after;
                 q.killPasses = 0;
             }
-            IOLog("PhxBringup: %s queue stuck %d ms at seq %llu (VMID %u, %u cand): %u SQ_CMD pulse(s), %s\n",
+            IOLog("PhxBringup: %s queue stuck %d ms at seq %llu (VMID %u, %u cand): %u SQ_CMD pulse(s), %s (grbm=0x%08x grbm2=0x%08x cp=0x%08x pfp=0x%08x me=0x%08x ack=0x%08x)\n",
                   q.gfx ? "gfx" : "compute", limitMs, static_cast<unsigned long long>(targetSeq),
-                  hitVmid, nCand, totalPulses, ok ? "recovered" : "still stuck");
+                  hitVmid, nCand, totalPulses,
+                  ackRecovered ? "recovered via lost-ACK pulse" : (ok ? "recovered" : "still stuck"),
+                  gHangLastGrbm, gHangLastGrbm2, gHangLastCp, gHangLastPfpHdr, gHangLastMeHdr, gHangLastEngAck);
         } else if (q.killPasses < 16u && now - q.lastKillAbs >= halfLimit) {
             bool ok = false;
             const uint32_t pulses = killWavesBurst(q, targetSeq, 0, true, 0, &ok);
+            bool ackRecovered = false;
+            if (!ok) {
+                ackRecovered = tryRecoverLostAck(q, targetSeq, candVmid, nCand);
+                if (ackRecovered)
+                    ok = true;
+            }
             const uint64_t after = mach_absolute_time();
             q.killedAll = true;
             q.killPasses++;
@@ -3506,12 +3789,79 @@ void PhxBringup::hangCheck() {
                 q.killedAll = false;
             }
             if (ok || q.killPasses <= 3u || q.killPasses == 16u) {
-                IOLog("PhxBringup: %s queue still stuck at seq %llu (pass %u, all waves): %u SQ_CMD pulse(s), %s\n",
+                IOLog("PhxBringup: %s queue still stuck at seq %llu (pass %u, all waves): %u SQ_CMD pulse(s), %s (grbm=0x%08x grbm2=0x%08x cp=0x%08x pfp=0x%08x me=0x%08x ack=0x%08x)\n",
                       q.gfx ? "gfx" : "compute", static_cast<unsigned long long>(targetSeq),
-                      q.killPasses, pulses, ok ? "recovered" : "still stuck");
+                      q.killPasses, pulses,
+                      ackRecovered ? "recovered via lost-ACK pulse" : (ok ? "recovered" : "still stuck"),
+                      gHangLastGrbm, gHangLastGrbm2, gHangLastCp, gHangLastPfpHdr, gHangLastMeHdr, gHangLastEngAck);
             }
         }
     }
+}
+
+// Snapshot CP/GRBM state on SQ_CMD recovery failure and attempt lost-ACK unwedge (Linux gmc_v11_0.c:364):
+// if CP is wedged in WAIT_REG_MEM polling ENG0_ACK/ENG1_ACK after RLC power/clock-gating wiped the ACK bit,
+// restoring ENG0..17_ADDR_RANGE (if cleared) and re-pulsing ENG0_REQ/ENG1_REQ immediately unblocks CP.
+bool PhxBringup::tryRecoverLostAck(const GpuQueue &q, uint64_t targetSeq, const uint32_t *candVmid, uint32_t nCand) {
+    if (!mmio || suspended || isSleeping)
+        return false;
+    uint32_t vmidMask = 0u;
+    for (uint32_t i = 0; i < nCand; i++) {
+        const uint32_t v = candVmid[i];
+        if (v >= kFirstUserVmid && v < kFirstUserVmid + kNumUserVmids)
+            vmidMask |= (1u << v);
+    }
+    bool ok = false;
+    {
+        GfxGuard awake(this);
+        const uint32_t grbm = rreg(0x2004u);
+        const uint32_t grbm2 = rreg(0x2002u);
+        const uint32_t cpStat = rreg(kRegCpStat);
+        const uint32_t meHdr = rreg(kRegCpMeHeaderDump);
+        const uint32_t pfpHdr = rreg(kRegCpPfpHeaderDump);
+        const uint32_t engAckReg = q.gfx ? kRegInvEng0Ack : kRegInvEng1Ack;
+        const uint32_t engAck = rreg(engAckReg);
+        gHangLastGrbm = grbm;
+        gHangLastGrbm2 = grbm2;
+        gHangLastCp = cpStat;
+        gHangLastMeHdr = meHdr;
+        gHangLastPfpHdr = pfpHdr;
+        gHangLastEngAck = engAck;
+        const bool cpBusy = (grbm != 0xFFFFFFFFu) && ((grbm & 0x20000000u) != 0u);
+        const bool mayWaitAck = q.gfx ? (((pfpHdr & 0xFF00u) == 0x3C00u) || ((gGfxRingFlush & 1) != 0))
+                                      : (gRingFlush != 0);
+        if (cpBusy && mayWaitAck && vmidMask != 0u) {
+            const uint32_t engIdx = q.gfx ? 0u : 1u;
+            if (rreg(0x292Fu + 2u * engIdx) != 0xFFFFFFFFu) {
+                for (uint32_t e = 0; e < 18u; e++) {
+                    wreg(0x292Fu + 2u * e, 0xFFFFFFFFu);
+                    wreg(0x2930u + 2u * e, 0x0000001Fu);
+                }
+            }
+            if (q.gfx && (gGfxRingFlush & 8))
+                wreg(kRegInvEng0Sem, 0u);
+            wreg(q.gfx ? kRegInvEng0Req : kRegInvEng1Req, 0x00F80000u | vmidMask);
+            for (int w = 0; w < 100; w++) {
+                if (queueFence(q) >= targetSeq) {
+                    ok = true;
+                    break;
+                }
+                IODelay(100);
+            }
+        }
+    }
+    if (ok) {
+        OSIncrementAtomic(&gHangRecovered);
+        OSIncrementAtomic(&gHangAckRecovers);
+        if (gWaitLock) {
+            IOLockLock(gWaitLock);
+            __atomic_fetch_add(&gIrqEpoch, 1u, __ATOMIC_RELEASE);
+            IOLockWakeup(gWaitLock, &gWaitEvent, false);
+            IOLockUnlock(gWaitLock);
+        }
+        ihCheckOverflow();
+    }
+    return ok;
 }
 
 // Linux amdgpu_ring_soft_recovery + gfx_v11_0_ring_soft_recovery: repeatedly issue SQ_CMD kill (CMD 3, MODE 1
@@ -4413,7 +4763,7 @@ IOReturn PhxBringup::dbgSmuGfxOff(bool allow, uint32_t *resp, uint32_t *argAfter
         r = smuMessage(PHX_PPSMC_DisallowGfxOff, 0, resp, argAfter);
         if (r == kIOReturnSuccess && *resp == PHX_PPSMC_Result_OK) {
             gfxOffAllowed = false;
-            gfxLastUse = mach_absolute_time();
+            __atomic_store_n(&gfxLastUse, mach_absolute_time(), __ATOMIC_RELEASE);
             gPm.gfxWakes++;
             gPm.gfxoffState = 2;
         }
@@ -4428,7 +4778,7 @@ void PhxBringup::gfxRelease() const {
     IOLockLock(gfxLock);
     if (gfxRef > 0)
         gfxRef--;
-    gfxLastUse = mach_absolute_time();
+    __atomic_store_n(&gfxLastUse, mach_absolute_time(), __ATOMIC_RELEASE);
     if (isSleeping && deepIdleSleep && gPmGfxoff == 1 && gfxPgOn && gfxRef == 0 && !gfxOffAllowed) {
         uint32_t resp = 0, after = 0;
         if (const_cast<PhxBringup *>(this)->smuMessage(PHX_PPSMC_AllowGfxOff, 0, &resp, &after) == kIOReturnSuccess &&
@@ -4477,11 +4827,23 @@ void PhxBringup::gfxoffPolicy() {
     }
     if (!gfxPgOn)
         return;
+    auto queueBusy = [&](const GpuQueue &q) -> bool {
+        if (!q.ready)
+            return false;
+        const uint32_t head = q.head;
+        const uint32_t tail = q.tail;
+        if (head == tail)
+            return false;
+        return queueFence(q) < q.fseq[(tail - 1u) & 63u];
+    };
+    if (queueBusy(gq[0]) || queueBusy(gq[1]))
+        return;
     IOLockLock(gfxLock);
     if (!gfxOffAllowed && gfxRef == 0) {
         uint64_t delay, now = mach_absolute_time();
+        const uint64_t lastUse = __atomic_load_n(&gfxLastUse, __ATOMIC_ACQUIRE);
         nanoseconds_to_absolutetime(static_cast<uint64_t>(gPmGfxoffDelayMs > 0 ? gPmGfxoffDelayMs : 0) * 1000000ull, &delay);
-        if (now - gfxLastUse >= delay) {
+        if (now > lastUse && (now - lastUse) >= delay) {
             uint32_t resp = 0, after = 0;
             if (smuMessage(PHX_PPSMC_AllowGfxOff, 0, &resp, &after) == kIOReturnSuccess && resp == PHX_PPSMC_Result_OK) {
                 gfxOffAllowed = true;
@@ -4554,15 +4916,33 @@ static constexpr uint32_t kCgMgcgOverrideOn = 0x000600c1;
 static constexpr uint32_t kCgCgcgCglsCtrlOn = 0x0000363f;
 
 void PhxBringup::cgPolicy() {
-    if (!mmio || !gpuReady())
+    if (!mmio || !gpuReady() || !gpuLock)
         return;
     const bool want = gPmCg == 1;
     if (want && cgOn && (++cgChecks & 15))
         return;
+    // Never slam rlcSafeMode(true) or rewrite CP_RB_WPTR_POLL_CNTL / CP_INT_CNTL_RING0 while any
+    // GFX/Compute submission is in flight (lock order: gpuLock -> gfxLock -> rlcLock).
+    IOLockLock(gpuLock);
+    if (suspended || draining) {
+        IOLockUnlock(gpuLock);
+        return;
+    }
+    auto queueIdle = [&](const GpuQueue &q) -> bool {
+        if (!q.ready || q.head == q.tail)
+            return true;
+        return queueFence(q) >= q.fseq[(q.tail - 1u) & 63u];
+    };
+    if (!queueIdle(gq[0]) || !queueIdle(gq[1])) {
+        IOLockUnlock(gpuLock);
+        return;
+    }
     if (want) {
         GfxGuard awake(this);
-        if (cgOn && rreg(kCgRegs[0]) == kCgMgcgOverrideOn)
+        if (cgOn && rreg(kCgRegs[0]) == kCgMgcgOverrideOn) {
+            IOLockUnlock(gpuLock);
             return;
+        }
         if (!cgSaved) {
             for (int i = 0; i < 6; i++)
                 cgOld[i] = rreg(kCgRegs[i]);
@@ -4590,6 +4970,7 @@ void PhxBringup::cgPolicy() {
         gPm.cgState = 0;
         IOLog("PhxBringup: clock gating off\n");
     }
+    IOLockUnlock(gpuLock);
 }
 
 void PhxBringup::pmTick(thread_call_param_t self, thread_call_param_t) {
@@ -4642,6 +5023,7 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phx_hang_burst_ms);
         sysctl_register_oid(&sysctl__debug_phx_hang_kills);
         sysctl_register_oid(&sysctl__debug_phx_hang_stat);
+        sysctl_register_oid(&sysctl__debug_phx_ring_diag);
         sysctl_register_oid(&sysctl__debug_phx_mmflush_all);
         sysctl_register_oid(&sysctl__debug_phx_wait_us);
         if (!gWaitLock)
@@ -4649,6 +5031,7 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phx_ringflush);
         sysctl_register_oid(&sysctl__debug_phx_gfx_ringflush);
         sysctl_register_oid(&sysctl__debug_phx_compute_acquire);
+        sysctl_register_oid(&sysctl__debug_phx_gfx_acquire);
         sysctl_register_oid(&sysctl__debug_phx_vmwalk_vmid);
         sysctl_register_oid(&sysctl__debug_phx_vmwalk_va);
         sysctl_register_oid(&sysctl__debug_phx_vmwalk);
@@ -4872,13 +5255,14 @@ IOReturn IOAccelPhxNativeClient::doQueryInfo(IOExternalMethodArguments *a) {
     inf.gc_version = kGcVersion;
     inf.ring_size_dw = 4096;
     inf.max_ibs = PHXN_MAX_IBS;
-    inf.vram_vis_total = kVisTotal;
-    inf.vram_vis_free = kVisTotal - visUsed;
-    inf.vram_hi_total = kHiTotal;
-    inf.vram_hi_free = kHiTotal - hiUsed;
-    inf.gtt_cap = kGttCap;
+    const PhxUmaPools uma = phxUmaPools();
+    inf.vram_vis_total = uma.visTotal;
+    inf.vram_vis_free = (visUsed < uma.visTotal) ? (uma.visTotal - visUsed) : 0ull;
+    inf.vram_hi_total = uma.hiTotal;
+    inf.vram_hi_free = (hiUsed < uma.hiTotal) ? (uma.hiTotal - hiUsed) : 0ull;
+    inf.gtt_cap = uma.gttCap;
     inf.gtt_used = gttUsed;
-    inf.gtt_max_bo = kGttMaxBo;
+    inf.gtt_max_bo = uma.gttMaxBo;
     inf.seq_emitted = emitted;
     inf.seq_retired = owner->gpuReady() ? owner->gpuRetired() : emitted;
     inf.va_low_first = 0x10000;
@@ -4939,15 +5323,16 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
     if (f & (PHX_AMDGPU_GEM_CREATE_ENCRYPTED | PHX_AMDGPU_GEM_CREATE_CP_MQD_GFX9 | PHX_AMDGPU_GEM_CREATE_PREEMPTIBLE))
         return kIOReturnUnsupported;
 
+    const PhxUmaPools uma = phxUmaPools();
     uint32_t domain, bits;
     uint64_t *pool;
     if (d & PHX_AMDGPU_GEM_DOMAIN_VRAM) {
-        if (visUsed <= kVisTotal && size <= kVisTotal - visUsed) {
+        if (visUsed <= uma.visTotal && size <= uma.visTotal - visUsed) {
             domain = 4;
             bits = PHXN_PLACED_CPU_MAPPABLE | PHXN_PLACED_ZEROED;
             pool = &visUsed;
         } else if ((f & PHX_AMDGPU_GEM_CREATE_NO_CPU_ACCESS) && !(f & PHX_AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) &&
-                   hiUsed <= kHiTotal && size <= kHiTotal - hiUsed) {
+                   hiUsed <= uma.hiTotal && size <= uma.hiTotal - hiUsed) {
             domain = 4;
             bits = PHXN_PLACED_HI_POOL | PHXN_PLACED_ZEROED;
             pool = &hiUsed;
@@ -4956,7 +5341,7 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
             return kIOReturnNoMemory;
         }
     } else {
-        if (size > kGttMaxBo || gttUsed > kGttCap || size > kGttCap - gttUsed) {
+        if (size > uma.gttMaxBo || gttUsed > uma.gttCap || size > uma.gttCap - gttUsed) {
             OSIncrementAtomic(&gVmBoNoMem);
             return kIOReturnNoMemory;
         }
@@ -4972,6 +5357,10 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
         OSIncrementAtomic(&gVmBoNoRes);
         return kIOReturnNoResources;
     }
+    if (!phxWiredReserve(size, uma.sysWiredCap)) {
+        OSIncrementAtomic(&gVmBoNoMem);
+        return kIOReturnNoMemory;
+    }
 
     // Page alignment only: the GPU maps BOs page by page, and the client picks the VA (GEMVA) with its own alignment.
     // Handed to IOBufferMemoryDescriptor, RADV's 64 KiB..2 MiB alignment made every allocation PHYSICALLY CONTIGUOUS
@@ -4981,6 +5370,7 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
     IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(
         kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, size, PAGE_SIZE);
     if (!md) {
+        phxWiredRelease(size);
         OSIncrementAtomic(&gVmBoNoMem);
         return kIOReturnNoMemory;
     }
@@ -5004,9 +5394,28 @@ IOReturn IOAccelPhxNativeClient::doBoFree(IOExternalMethodArguments *a) {
     bool hadMaps = false;
     for (int i = 0; i < kMaxMaps; i++) {
         if (maps[i].used && maps[i].handle == h) {
+            hadMaps = true;
+            break;
+        }
+    }
+    // Wait for in-flight GPU work BEFORE tearing down PTEs or reclaiming empty L1/L2 page tables:
+    // premature vmUnmap while GFX/VCN still executes lastSeq causes MMHUB write faults and GFX CP wedges.
+    const uint64_t waitSeq = hadMaps ? lastSeq : 0;
+    const uint32_t qm = qUsed ? qUsed : 7u;
+    if (waitSeq && owner && owner->gpuReady() && owner->gpuRetiredMask(qm) < waitSeq) {
+        IOLockUnlock(lock);
+        owner->waitSeqBounded(waitSeq, qm, 2000u);
+        IOLockLock(lock);
+        if (closed)
+            return kIOReturnNotOpen;
+        b = findBo(h);
+        if (!b)
+            return kIOReturnNotFound;
+    }
+    for (int i = 0; i < kMaxMaps; i++) {
+        if (maps[i].used && maps[i].handle == h) {
             const uint64_t mva = maps[i].va, msz = maps[i].size;
             maps[i].used = false;
-            hadMaps = true;
             if (vmid && owner)
                 owner->vmUnmap(vmid, mva, msz);
         }
@@ -5023,23 +5432,17 @@ IOReturn IOAccelPhxNativeClient::doBoFree(IOExternalMethodArguments *a) {
         visUsed -= b->size;
     Bo detached = *b;
     *b = Bo{};
-    const uint64_t waitSeq = hadMaps ? lastSeq : 0;
-    const uint32_t qm = qUsed ? qUsed : 7u;
-    if (waitSeq && owner && owner->gpuReady() && owner->gpuRetiredMask(qm) < waitSeq) {
-        IOLockUnlock(lock);
-        for (int i = 0; i < 2000 && owner->gpuRetiredMask(qm) < waitSeq; i++)
-            IOSleep(1);
-        IOLockLock(lock);
-    }
     boRelease(detached);
     return kIOReturnSuccess;
 }
 
 void IOAccelPhxNativeClient::boRelease(Bo &b) {
+    const uint64_t relSize = b.md ? b.size : 0ull;
     if (b.host)
         b.md->complete();
     b.md->release();
     b = Bo{};
+    phxWiredRelease(relSize);
 }
 
 // PHXN_SEL_BOIMPORTHOST (ABI 1.9, VK_EXT_external_memory_host): a BO over the caller's own pages, wired for as long as
@@ -5053,7 +5456,8 @@ IOReturn IOAccelPhxNativeClient::doBoImportHost(IOExternalMethodArguments *a) {
     const uint64_t va = a->scalarInput[0], size = a->scalarInput[1];
     if (!va || !size || (va & 4095) || (size & 4095) || a->scalarInput[2] || a->scalarInput[3] || !task)
         return kIOReturnBadArgument;
-    if (size > kHostMaxBo || hostUsed > kHostCap || size > kHostCap - hostUsed) {
+    const PhxUmaPools uma = phxUmaPools();
+    if (size > uma.hostMaxBo || hostUsed > uma.hostCap || size > uma.hostCap - hostUsed) {
         OSIncrementAtomic(&gVmBoNoMem);
         return kIOReturnNoMemory;
     }
@@ -5064,8 +5468,13 @@ IOReturn IOAccelPhxNativeClient::doBoImportHost(IOExternalMethodArguments *a) {
         OSIncrementAtomic(&gVmBoNoRes);
         return kIOReturnNoResources;
     }
+    if (!phxWiredReserve(size, uma.sysWiredCap)) {
+        OSIncrementAtomic(&gVmBoNoMem);
+        return kIOReturnNoMemory;
+    }
     IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(va, size, kIODirectionInOut, task);
     if (!md) {
+        phxWiredRelease(size);
         OSIncrementAtomic(&gVmBoNoMem);
         return kIOReturnNoMemory;
     }
@@ -5077,12 +5486,14 @@ IOReturn IOAccelPhxNativeClient::doBoImportHost(IOExternalMethodArguments *a) {
         // wire for DMA read only (kIODirectionOut) and omit AMDGPU_PTE_WRITEABLE in vmMap().
         md = IOMemoryDescriptor::withAddressRange(va, size, kIODirectionOut, task);
         if (!md) {
+            phxWiredRelease(size);
             OSIncrementAtomic(&gVmBoNoMem);
             return kIOReturnNoMemory;
         }
         r = md->prepare();
         if (r != kIOReturnSuccess) {
             md->release();
+            phxWiredRelease(size);
             return r;
         }
         readOnly = true;
@@ -5149,15 +5560,40 @@ IOReturn IOAccelPhxNativeClient::doGemVa(IOExternalMethodArguments *a) {
         }
         return kIOReturnSuccess;
     }
+    int matchIdx = -1;
     for (int i = 0; i < kMaxMaps; i++) {
         if (maps[i].used && maps[i].handle == v->handle && maps[i].va == va && maps[i].size == v->map_size) {
-            maps[i].used = false;
-            if (vmid)
-                owner->vmUnmap(vmid, va, v->map_size);
-            return kIOReturnSuccess;
+            matchIdx = i;
+            break;
         }
     }
-    return kIOReturnBadArgument;
+    if (matchIdx < 0)
+        return kIOReturnBadArgument;
+    // Wait for in-flight GPU work BEFORE unmapping PTEs / reclaiming empty page tables (fixes VCN MMHUB faults & GFX wedges).
+    const uint64_t waitSeq = (vmid && lastSeq) ? lastSeq : 0;
+    const uint32_t qm = qUsed ? qUsed : 7u;
+    if (waitSeq && owner && owner->gpuReady() && owner->gpuRetiredMask(qm) < waitSeq) {
+        const uint32_t wantH = v->handle;
+        const uint64_t wantSz = v->map_size;
+        IOLockUnlock(lock);
+        owner->waitSeqBounded(waitSeq, qm, 2000u);
+        IOLockLock(lock);
+        if (closed)
+            return kIOReturnNotOpen;
+        matchIdx = -1;
+        for (int i = 0; i < kMaxMaps; i++) {
+            if (maps[i].used && maps[i].handle == wantH && maps[i].va == va && maps[i].size == wantSz) {
+                matchIdx = i;
+                break;
+            }
+        }
+        if (matchIdx < 0)
+            return kIOReturnSuccess;
+    }
+    maps[matchIdx].used = false;
+    if (vmid && owner)
+        owner->vmUnmap(vmid, va, v->map_size);
+    return kIOReturnSuccess;
 }
 
 IOReturn IOAccelPhxNativeClient::doCtx(IOExternalMethodArguments *a) {
@@ -5298,12 +5734,13 @@ IOReturn IOAccelPhxNativeClient::doSubmit(IOExternalMethodArguments *a) {
             if (ibi.ip_type != ib0.ip_type)
                 return kIOReturnBadArgument;
         }
+        uint32_t qbit = 4u;
         const IOReturn r = ib0.ip_type == PHX_AMDGPU_HW_IP_VCN_ENC
                                ? owner->gpuSubmitVcn(vmid, va, dw, h.num_ibs, &seq)
-                               : owner->gpuSubmit(vmid, ib0.ip_type == PHX_AMDGPU_HW_IP_GFX, va, dw, h.num_ibs, &seq);
+                               : owner->gpuSubmit(vmid, ib0.ip_type == PHX_AMDGPU_HW_IP_GFX, va, dw, h.num_ibs, &seq, &qbit);
         if (r != kIOReturnSuccess)
             return r;
-        qUsed |= ib0.ip_type == PHX_AMDGPU_HW_IP_VCN_ENC ? 4u : 3u;   // gfx and compute IBs may share a queue
+        qUsed |= qbit;   // isolate compute (1), gfx (2), and VCN (4) waits per actual submitted queue
         lastSeq = seq;
         emitted = seq;   // externalMethod already holds `lock`
         if (fb) {

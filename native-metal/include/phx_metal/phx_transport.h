@@ -79,6 +79,12 @@ int phx_bo_import_host(phx_dev_t *dev, void *host_ptr, uint64_t size,
                        uint32_t alloc_flags, uint32_t va_flags, phx_bo_t **out_bo);
 
 /*
+ * Lazily map a non-CPU-mapped BO into the current task via IOConnectMapMemory64.
+ * Thread-safe and idempotent: returns 0 immediately if already mapped or host-imported.
+ */
+int phx_bo_map_cpu(phx_dev_t *dev, phx_bo_t *bo);
+
+/*
  * Unmap CPU mapping (if owned), free BO in kernel (which unmaps GPUVM and waits
  * for lastSeq), return GPU VA to its arena, and free `bo`.
  */

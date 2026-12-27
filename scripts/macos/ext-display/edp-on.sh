@@ -100,7 +100,7 @@ wake_vcn() {
 
 log_wake_health() {
     local tag="$1"
-    local wf st fnc grbm l2 gb db gcr hang gcf irq vmd vcn dark iop
+    local wf st fnc grbm l2 gb db gcr hang gcf irq vmd ring vcn dark iop
     wf="$(sysctl -n debug.phx_wake_flags 2>/dev/null || echo '?')"
     st="$(sysctl -n debug.phx_wake_stage 2>/dev/null || echo '?')"
     fnc="$(sysctl -n debug.phx_wake_fence_ok 2>/dev/null || echo '?')"
@@ -113,6 +113,7 @@ log_wake_health() {
     gcf="$(sysctl -n debug.phx_gcfault_stat 2>/dev/null || echo '?')"
     irq="$(sysctl -n debug.phx_irq_stat 2>/dev/null || echo '?')"
     vmd="$(sysctl -n debug.phx_vm_diag 2>/dev/null || echo '?')"
+    ring="$(sysctl -n debug.phx_ring_diag 2>/dev/null || echo '?')"
     vcn="$(sysctl -n debug.phxvcn 2>/dev/null || echo '?')"
     dark="$(sysctl -n debug.phxfb_bl_dark 2>/dev/null || echo '?')"
     iop="$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo '?')"
@@ -120,6 +121,7 @@ log_wake_health() {
         echo "edp-on: HEALTH[$tag] wf=$wf stage=$st fence_ok=$fnc grbm=$grbm l2=$l2 gb=$gb db=$db gc_restores=$gcr vcn=$vcn dark=$dark iop_ok=$iop"
         echo "edp-on: HEALTH[$tag] hang: $hang"
         echo "edp-on: HEALTH[$tag] gcfault: $gcf"
+        echo "edp-on: HEALTH[$tag] ring: $ring"
         echo "edp-on: HEALTH[$tag] irq: $irq | vm: $vmd"
     } >> "$L" 2>&1 || true
 }

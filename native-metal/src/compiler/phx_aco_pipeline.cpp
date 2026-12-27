@@ -64,13 +64,14 @@ static_assert(sizeof(nir_instr_type) == 1, "ENUM_PACKED mismatch with Mesa libni
 
 namespace {
 
-constexpr const char *kCompilerRev = "phx-aco-mesa-85fda3b3-gfx1103-v29";
+constexpr const char *kCompilerRev = "phx-aco-mesa-85fda3b3-gfx1103-v35";
 constexpr uint32_t kGfx11PrefetchDist    = 3u;    /* Mesa ac_gpu_info.c:1635 (GFX11) */
 constexpr uint32_t kBufSizeTableOff      = 256u;  /*  32 * 8 bytes */
 constexpr uint32_t kTexSrdTableOff       = 512u;  /* 128 * 32 bytes */
 constexpr uint32_t kSampSrdTableOff      = 4608u; /*  16 * 16 bytes */
 constexpr uint32_t kInlineSampTableOff   = 4928u; /*  16 * 16 bytes */
 constexpr uint32_t kVtxStrideTableOff    = 5440u; /* +128 -> 5568 stage aux info */
+constexpr uint32_t kComputeGridOff       = 5600u; /* u32 gridThreads[3], u32 pad (0 on uniform) */
 constexpr uint32_t kMaxTexSlots          = 128u;
 constexpr uint32_t kMaxSampSlots         = 16u;
 
@@ -303,16 +304,25 @@ nir_def *load_tex_srd(nir_builder *b, BufIoLowerState *st, uint32_t tex_slot, ni
 }
 
 nir_def *load_samp_srd(nir_builder *b, BufIoLowerState *st, uint32_t samp_slot, nir_def *dyn_off) {
+    nir_def *table_va = nir_pack_64_2x32(b, ac_nir_load_arg(b, st->args, st->buf_table_arg));
     if (dyn_off == nullptr && samp_slot >= 16u && samp_slot < 32u) {
-        nir_def *table_va = nir_pack_64_2x32(b, ac_nir_load_arg(b, st->args, st->buf_table_arg));
         nir_def *off = nir_imm_int64(b, static_cast<uint64_t>(kInlineSampTableOff) +
                                             static_cast<uint64_t>(samp_slot - 16u) * 16ull);
         return load_global_const_desc(b, nir_iadd(b, table_va, off), 4u, 16u);
     }
     nir_def *slot = nir_imm_int(b, samp_slot);
-    if (dyn_off) slot = nir_iadd(b, slot, dyn_off);
+    if (dyn_off) {
+        slot = nir_iadd(b, slot, dyn_off);
+        nir_def *slot_u32 = (slot->bit_size == 32u) ? slot : nir_u2u32(b, slot);
+        nir_def *is_inline = nir_uge_imm(b, slot_u32, 16u);
+        nir_def *bound_idx = nir_umin(b, slot_u32, nir_imm_int(b, kMaxSampSlots - 1u));
+        nir_def *inline_idx = nir_umin(b, nir_iadd_imm(b, slot_u32, -16), nir_imm_int(b, 15u));
+        nir_def *bound_off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, bound_idx), 4), kSampSrdTableOff);
+        nir_def *inline_off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, inline_idx), 4), kInlineSampTableOff);
+        nir_def *off = nir_bcsel(b, is_inline, inline_off, bound_off);
+        return load_global_const_desc(b, nir_iadd(b, table_va, off), 4u, 16u);
+    }
     nir_def *slot_u32 = sanitize_res_slot(b, st, slot, kMaxSampSlots, "sampler");
-    nir_def *table_va = nir_pack_64_2x32(b, ac_nir_load_arg(b, st->args, st->buf_table_arg));
     nir_def *off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, slot_u32), 4), kSampSrdTableOff);
     return load_global_const_desc(b, nir_iadd(b, table_va, off), 4u, 16u);
 }
@@ -545,6 +555,7 @@ bool lower_compute_tex_and_images_cb(nir_builder *b, nir_instr *instr, void *dat
             nir_def *srd = load_tex_srd(b, st, tex->texture_index, dyn_off);
             if (tex_off_idx >= 0) {
                 nir_tex_instr_remove_src(tex, static_cast<unsigned>(tex_off_idx));
+                tex->texture_non_uniform = true;
             }
             nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, srd);
             changed = true;
@@ -565,6 +576,7 @@ bool lower_compute_tex_and_images_cb(nir_builder *b, nir_instr *instr, void *dat
                 nir_def *srd = load_samp_srd(b, st, tex->sampler_index, dyn_off);
                 if (samp_off_idx >= 0) {
                     nir_tex_instr_remove_src(tex, static_cast<unsigned>(samp_off_idx));
+                    tex->sampler_non_uniform = true;
                 }
                 nir_tex_instr_add_src(tex, nir_tex_src_sampler_handle, srd);
                 changed = true;
@@ -908,6 +920,20 @@ bool lower_metal_buf_io_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data
         nir_instr_remove(&intr->instr);
         return true;
     }
+    case nir_intrinsic_load_global_size: {
+        nir_def *table_va = nir_pack_64_2x32(b, ac_nir_load_arg(b, st->args, st->buf_table_arg));
+        nir_def *addr = nir_iadd_imm(b, table_va, kComputeGridOff);
+        nir_def *val4 = load_global_const_desc(b, addr, 4u, 16u);
+        nir_def *val = (intr->def.num_components < 4u)
+                           ? nir_channels(b, val4, (1u << intr->def.num_components) - 1u)
+                           : val4;
+        if (intr->def.bit_size == 64u) {
+            val = nir_u2u64(b, val);
+        }
+        nir_def_rewrite_uses(&intr->def, val);
+        nir_instr_remove(&intr->instr);
+        return true;
+    }
     case nir_intrinsic_load_vulkan_descriptor:
     case nir_intrinsic_vulkan_resource_index:
     case nir_intrinsic_load_ubo_vec4:
@@ -1155,7 +1181,8 @@ bool mark_indirect_temp_loops_unroll(nir_shader *nir) {
                 ++total_instrs;
             }
         }
-        if (total_instrs > 131072ull) continue;
+        if (total_instrs > 98304ull) continue;
+        uint64_t projected_instrs = total_instrs;
         nir_metadata_require(impl, nir_metadata_loop_analysis,
                              nir->options->force_indirect_unrolling,
                              nir->options->force_indirect_unrolling_sampler);
@@ -1193,11 +1220,15 @@ bool mark_indirect_temp_loops_unroll(nir_shader *nir) {
                 }
             }
             if (max_temp_bytes <= 256u) continue;
-            const uint64_t budget = (max_temp_bytes >= 4096u) ? 131072ull : 32768ull;
-            if (static_cast<uint64_t>(lp->info->instr_cost) * static_cast<uint64_t>(tc) > budget) {
+            const uint64_t added =
+                static_cast<uint64_t>(lp->info->instr_cost) * static_cast<uint64_t>(tc);
+            const uint64_t total_cap = (max_temp_bytes >= 4096u) ? 98304ull : 32768ull;
+            const uint64_t loop_cap  = (max_temp_bytes >= 4096u) ? 65536ull : 16384ull;
+            if (added > loop_cap || projected_instrs + added > total_cap) {
                 continue;
             }
             lp->control = nir_loop_control_unroll;
+            projected_instrs += added;
             changed = true;
         }
     }
@@ -1302,12 +1333,15 @@ bool opt_redundant_phi_cycles(nir_shader *nir) {
     bool shader_progress = false;
     nir_foreach_function_impl(impl, nir) {
         nir_metadata_require(impl, nir_metadata_dominance);
+        nir_index_ssa_defs(impl);
         std::vector<nir_phi_instr *> phis;
-        std::unordered_map<nir_def *, size_t> phi_map;
+        std::vector<uint32_t> def_to_phi(impl->ssa_alloc, UINT32_MAX);
         nir_foreach_block(blk, impl) {
             if (nir_block_is_unreachable(blk)) continue;
             nir_foreach_phi(phi, blk) {
-                phi_map[&phi->def] = phis.size();
+                if (phi->def.index < def_to_phi.size()) {
+                    def_to_phi[phi->def.index] = static_cast<uint32_t>(phis.size());
+                }
                 phis.push_back(phi);
             }
         }
@@ -1319,9 +1353,12 @@ bool opt_redundant_phi_cycles(nir_shader *nir) {
         std::vector<std::vector<size_t>> phi_users(phis.size());
         for (size_t i = 0u; i < phis.size(); ++i) {
             nir_foreach_phi_src(src, phis[i]) {
-                auto it = phi_map.find(src->src.ssa);
-                if (it != phi_map.end() && it->second != i) {
-                    phi_users[it->second].push_back(i);
+                const unsigned sidx = src->src.ssa->index;
+                if (sidx < def_to_phi.size()) {
+                    const uint32_t pidx = def_to_phi[sidx];
+                    if (pidx != UINT32_MAX && pidx != i) {
+                        phi_users[pidx].push_back(i);
+                    }
                 }
             }
         }
@@ -1357,9 +1394,10 @@ bool opt_redundant_phi_cycles(nir_shader *nir) {
                 nir_def *s = src->src.ssa;
                 if (nir_def_is_undef(s)) continue;
                 PhiLat in_lat{};
-                auto it = phi_map.find(s);
-                if (it != phi_map.end()) {
-                    in_lat = st[it->second];
+                const uint32_t pidx =
+                    (s->index < def_to_phi.size()) ? def_to_phi[s->index] : UINT32_MAX;
+                if (pidx != UINT32_MAX) {
+                    in_lat = st[pidx];
                 } else if (nir_def_instr(s)->type == nir_instr_type_phi) {
                     in_lat = {PhiLatKind::Bottom, nullptr};
                 } else {
@@ -1427,9 +1465,30 @@ bool opt_redundant_phi_cycles(nir_shader *nir) {
     return shader_progress;
 }
 
+static uint64_t count_nir_instrs(nir_shader *nir) {
+    uint64_t total = 0u;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(b, impl) {
+            nir_foreach_instr(ins, b) {
+                (void)ins;
+                ++total;
+            }
+        }
+    }
+    return total;
+}
+
 void run_nir_opt_loop(nir_shader *nir, bool unroll_ind_temps = false) {
+    const uint64_t init_instrs = count_nir_instrs(nir);
+    bool huge_shader = (init_instrs >= 49152ull);
+    int max_iters = 16;
+    if (huge_shader) {
+        max_iters = unroll_ind_temps ? 6 : 3;
+    } else if (unroll_ind_temps) {
+        max_iters = 64;
+    }
+    uint64_t prev_instrs = init_instrs;
     bool progress = false;
-    const int max_iters = unroll_ind_temps ? 128 : 16;
     for (int iter = 0; iter < max_iters; ++iter) {
         progress = false;
         NIR_PASS(progress, nir, nir_opt_copy_prop);
@@ -1438,11 +1497,31 @@ void run_nir_opt_loop(nir_shader *nir, bool unroll_ind_temps = false) {
         if (unroll_ind_temps) {
             NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
         }
-        NIR_PASS(progress, nir, nir_opt_loop);
-        if (unroll_ind_temps && mark_indirect_temp_loops_unroll(nir)) {
-            progress = true;
+        NIR_PASS(_, nir, nir_remove_dead_derefs);
+        if (!huge_shader) {
+            NIR_PASS(progress, nir, nir_opt_loop);
+            bool unrolled_any = false;
+            if (unroll_ind_temps && mark_indirect_temp_loops_unroll(nir)) {
+                progress = true;
+                unrolled_any = true;
+            }
+            if (nir_opt_loop_unroll(nir)) {
+                progress = true;
+                unrolled_any = true;
+            }
+            if (unrolled_any) {
+                const uint64_t post_unroll = count_nir_instrs(nir);
+                if (post_unroll >= 49152ull) {
+                    huge_shader = true;
+                    prev_instrs = post_unroll;
+                    if (max_iters > iter + 4) max_iters = iter + 4;
+                }
+            }
+        } else if (unroll_ind_temps && iter == 0) {
+            /* Single-pass loop canonicalization without quadratic nir_opt_loop_unroll
+             * (which rescans all blocks via nir_rematerialize_derefs per unrolled loop). */
+            NIR_PASS(progress, nir, nir_opt_loop);
         }
-        NIR_PASS(progress, nir, nir_opt_loop_unroll);
         NIR_PASS(progress, nir, nir_opt_if, nir_opt_if_optimize_phi_true_false);
         NIR_PASS(progress, nir, nir_opt_cse);
         NIR_PASS(progress, nir, nir_opt_algebraic);
@@ -1453,6 +1532,14 @@ void run_nir_opt_loop(nir_shader *nir, bool unroll_ind_temps = false) {
             progress = true;
         }
         if (!progress) break;
+        if (huge_shader && iter >= 2) {
+            const uint64_t cur_instrs = count_nir_instrs(nir);
+            if (cur_instrs >= prev_instrs ||
+                (prev_instrs - cur_instrs) * 200ull < prev_instrs) {
+                break;
+            }
+            prev_instrs = cur_instrs;
+        }
     }
 }
 
@@ -1607,6 +1694,7 @@ bool check_nir_supported_compute_post_lower(nir_shader *nir, std::string &err) {
                     return false;
                 }
                 case nir_intrinsic_load_base_workgroup_id:
+                case nir_intrinsic_load_global_size:
                 case nir_intrinsic_load_base_vertex:
                 case nir_intrinsic_image_load:
                 case nir_intrinsic_image_store:
@@ -2210,6 +2298,7 @@ static int compile_metallib_compute_impl(phx_compiler_t *c,
     nir_lower_compute_system_values_options csv_opts{};
     csv_opts.global_id_is_32bit = true;
     csv_opts.lower_local_invocation_index = false;
+    csv_opts.has_global_size = true;
     NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_opts);
     NIR_PASS(_, nir, nir_lower_system_values);
     NIR_PASS(_, nir, nir_lower_alu_to_scalar, nullptr, nullptr);

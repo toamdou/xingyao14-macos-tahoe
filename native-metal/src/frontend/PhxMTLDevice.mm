@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -348,25 +349,40 @@ static int phx_alloc_mtl_bo_raw(phx_dev_t *dev,
     int rc = ENOMEM;
 
     if (storageMode == MTLStorageModePrivate) {
-        /* Try VRAM visible (2 GiB) -> GTT (4 GiB) -> VRAM hi no-CPU-map (+2 GiB). */
-        rc = phx_bo_alloc(dev, boSize, effAlign,
-                          PHX_AMDGPU_GEM_DOMAIN_VRAM,
-                          PHX_AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED,
-                          PHX_BO_CPU_MAP | extraAllocFlags, 0u, &bo);
-        if (rc == ENOMEM) {
+        if (!needCpuMap) {
+            /* M10A Unified Memory: skip IOConnectMapMemory64 on Private BOs (zero CPU VA overhead).
+             * Prefer the large snooped GTT unified pool -> VRAM hi (no-CPU-map) -> VRAM vis. */
+            rc = phx_bo_alloc(dev, boSize, effAlign,
+                              PHX_AMDGPU_GEM_DOMAIN_GTT,
+                              0u,
+                              extraAllocFlags, 0u, &bo);
+            if (rc == ENOMEM) {
+                rc = phx_bo_alloc(dev, boSize, effAlign,
+                                  PHX_AMDGPU_GEM_DOMAIN_VRAM,
+                                  PHX_AMDGPU_GEM_CREATE_NO_CPU_ACCESS,
+                                  extraAllocFlags, 0u, &bo);
+            }
+            if (rc == ENOMEM) {
+                rc = phx_bo_alloc(dev, boSize, effAlign,
+                                  PHX_AMDGPU_GEM_DOMAIN_VRAM,
+                                  0u,
+                                  extraAllocFlags, 0u, &bo);
+            }
+        } else {
+            /* Caller explicitly requested CPU mapping (e.g. DCC metadata init). */
             rc = phx_bo_alloc(dev, boSize, effAlign,
                               PHX_AMDGPU_GEM_DOMAIN_GTT,
                               PHX_AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED,
                               PHX_BO_CPU_MAP | extraAllocFlags, 0u, &bo);
-        }
-        if (rc == ENOMEM && !needCpuMap) {
-            rc = phx_bo_alloc(dev, boSize, effAlign,
-                              PHX_AMDGPU_GEM_DOMAIN_VRAM,
-                              PHX_AMDGPU_GEM_CREATE_NO_CPU_ACCESS,
-                              extraAllocFlags, 0u, &bo);
+            if (rc == ENOMEM) {
+                rc = phx_bo_alloc(dev, boSize, effAlign,
+                                  PHX_AMDGPU_GEM_DOMAIN_VRAM,
+                                  PHX_AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED,
+                                  PHX_BO_CPU_MAP | extraAllocFlags, 0u, &bo);
+            }
         }
     } else {
-        /* Shared/Managed: try GTT (4 GiB) -> VRAM visible (2 GiB). */
+        /* Shared/Managed: try GTT (unified pool) -> VRAM visible. */
         rc = phx_bo_alloc(dev, boSize, effAlign,
                           PHX_AMDGPU_GEM_DOMAIN_GTT,
                           PHX_AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED,
@@ -515,7 +531,7 @@ static int phx_slab_alloc_private_cb(void *ctx, uint64_t size, uint64_t align, p
         return EINVAL;
     }
     return phx_alloc_mtl_bo_for_device(dev, size, align, MTLStorageModePrivate,
-                                       PHX_BO_CPU_MAP, /*needZero=*/false, out_bo);
+                                       0u, /*needZero=*/false, out_bo);
 }
 
 static int phx_slab_alloc_isa_cb(void *ctx, uint64_t size, uint64_t align, phx_bo_t **out_bo)
@@ -627,6 +643,61 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
     if (phx_dev_open(&_dev) != 0 || !_dev) {
         return nil;
     }
+
+    /* M10A Apple Silicon-style dynamic Unified Memory working-set & max-buffer sizing. */
+    {
+        uint64_t physRam = 0ull;
+        size_t sz = sizeof(physRam);
+        if (sysctlbyname("hw.memsize", &physRam, &sz, nullptr, 0) != 0 ||
+            physRam < (4ull << 30)) {
+            physRam = 16ull << 30;
+        }
+        _physRamBytes = physRam;
+
+        uint64_t targetWs = (physRam >= (8ull << 30))
+                                ? ((physRam * 3ull) / 4ull)
+                                : ((physRam * 2ull) / 3ull);
+        const char *envWs = getenv("PHX_UMA_WORKING_SET_MB");
+        if (envWs && envWs[0] != '\0') {
+            unsigned long long mb = strtoull(envWs, nullptr, 10);
+            if (mb >= 512ull) {
+                uint64_t overrideBytes = static_cast<uint64_t>(mb) << 20;
+                if (overrideBytes > physRam) overrideBytes = physRam;
+                targetWs = overrideBytes;
+            }
+        }
+
+        const struct phxn_info *kinfo = phx_dev_info(_dev);
+        uint64_t kernelPoolTotal = kPhxMaxWorkingSet;
+        uint64_t kernelMaxBo = kPhxMaxBufferLength;
+        if (kinfo) {
+            const uint64_t sum = kinfo->gtt_cap + kinfo->vram_vis_total + kinfo->vram_hi_total;
+            if (sum > kernelPoolTotal) {
+                kernelPoolTotal = sum;
+            }
+            if (kinfo->gtt_max_bo > 0ull) {
+                kernelMaxBo = kinfo->gtt_max_bo;
+            }
+        }
+        if (targetWs > kernelPoolTotal) {
+            targetWs = kernelPoolTotal;
+        }
+        if (targetWs < kPhxMaxWorkingSet) {
+            targetWs = kPhxMaxWorkingSet;
+        }
+        _recommendedMaxWorkingSetSize = targetWs & ~((1ull << 20) - 1ull);
+        if (kernelMaxBo > _recommendedMaxWorkingSetSize) {
+            kernelMaxBo = _recommendedMaxWorkingSetSize;
+        }
+        _maxBufferLength = static_cast<NSUInteger>(kernelMaxBo);
+    }
+
+    _purgedBytesTotal.store(0ull, std::memory_order_relaxed);
+    _memPressureEvents.store(0u, std::memory_order_relaxed);
+    if (pthread_mutex_init(&_volatileLock, nullptr) == 0) {
+        _volatileLockInit = true;
+    }
+    _volatileResources = [NSHashTable weakObjectsHashTable];
 
     /* Prefer per-process Darwin user cache subdir (required by Tahoe WindowServer.sb Seatbelt
      * profile: .../C/WindowServer/PhxNativeMetal), then .../C/PhxNativeMetal, then HOME/Library/Caches.
@@ -745,6 +816,7 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
     }
 
     phx_slab_pool_cfg_t privateCfg = sharedCfg;
+    privateCfg.require_cpu_map = false;
     privateCfg.alloc_bo = phx_slab_alloc_private_cb;
     if (phx_slab_pool_init(&_privateSlabPool, &privateCfg) != 0) {
         phx_slab_pool_destroy(&_sharedSlabPool);
@@ -788,6 +860,29 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
 
     _handleRegistry = [NSMapTable strongToWeakObjectsMapTable];
 
+    /* Subscribe to real macOS kernel memory pressure notifications (WARN / CRITICAL)
+     * so idle caches, unused slabs, and MTLPurgeableStateVolatile resources return wired RAM. */
+    if (_reaperQueue) {
+        _memPressureSrc = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,
+            0,
+            DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            _reaperQueue);
+        if (_memPressureSrc) {
+            __weak PhxMTLDevice *weakSelf = self;
+            dispatch_source_t src = _memPressureSrc;
+            dispatch_source_set_event_handler(_memPressureSrc, ^{
+                PhxMTLDevice *strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_drainingDealloc) {
+                    return;
+                }
+                const unsigned long flags = dispatch_source_get_data(src);
+                (void)[strongSelf phxHandleMemoryPressureFlags:flags];
+            });
+            dispatch_resume(_memPressureSrc);
+        }
+    }
+
     SEL initLimitsSel = sel_registerName("initLimits");
     if ([self respondsToSelector:initLimitsSel]) {
         typedef void (*InitLimitsFn)(id, SEL);
@@ -804,13 +899,17 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
 - (void)dealloc
 {
     _drainingDealloc = true;
+    if (_memPressureSrc) {
+        dispatch_source_cancel(_memPressureSrc);
+        _memPressureSrc = nil;
+    }
     if (_dev) {
         for (uint32_t si = 0u; si < kPhxSubmitRingSlots; ++si) {
             phx_submit_slot_t *s = &_submitSlots[si];
             const uint64_t pseq = s->pending_seq.load(std::memory_order_acquire);
             if (pseq != 0u) {
                 uint64_t retired = 0u;
-                int wrc = phx_wait_seq(_dev, pseq, PHXN_WAIT_CAP_NS, &retired);
+                int wrc = phx_wait_seq(_dev, pseq, 10000000000ull, &retired);
                 if (wrc != 0) {
                     if (s->ring_bo) {
                         [self phxQuarantineBo:s->ring_bo];
@@ -917,6 +1016,14 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
         pthread_mutex_destroy(&_idleLock);
         _idleSyncInit = false;
     }
+    if (_volatileLockInit) {
+        pthread_mutex_lock(&_volatileLock);
+        [_volatileResources removeAllObjects];
+        _volatileResources = nil;
+        pthread_mutex_unlock(&_volatileLock);
+        pthread_mutex_destroy(&_volatileLock);
+        _volatileLockInit = false;
+    }
     if (_ioSurfLockInit) {
         pthread_mutex_destroy(&_ioSurfLock);
         _ioSurfLockInit = false;
@@ -1000,7 +1107,7 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
         }
         if (maxSeq != 0u) {
             uint64_t retired = 0u;
-            (void)phx_wait_seq(_dev, maxSeq, PHXN_WAIT_CAP_NS, &retired);
+            (void)phx_wait_seq(_dev, maxSeq, 10000000000ull, &retired);
         }
     }
 }
@@ -1301,14 +1408,103 @@ static inline bool phx_on_device_reaper_queue(PhxMTLDevice *dev)
 
 - (uint32_t)phxReclaimIdleSlabs
 {
-    if (!_slabPoolsInit) {
-        return 0u;
-    }
     uint32_t freed = 0u;
-    freed += phx_slab_pool_reclaim_idle(&_sharedSlabPool);
-    freed += phx_slab_pool_reclaim_idle(&_privateSlabPool);
-    freed += phx_slab_pool_reclaim_idle(&_isaSlabPool);
+    if (_slabPoolsInit) {
+        freed += phx_slab_pool_reclaim_idle(&_sharedSlabPool);
+        freed += phx_slab_pool_reclaim_idle(&_privateSlabPool);
+        freed += phx_slab_pool_reclaim_idle(&_isaSlabPool);
+    }
+    if (_srdSlabPoolInit) {
+        freed += phx_slab_pool_reclaim_idle(&_srdSlabPool);
+    }
     return freed;
+}
+
+- (void)phxRegisterVolatileResource:(id)res
+{
+    if (!res || !_volatileLockInit || _drainingDealloc) {
+        return;
+    }
+    pthread_mutex_lock(&_volatileLock);
+    if (_volatileResources) {
+        [_volatileResources addObject:res];
+    }
+    pthread_mutex_unlock(&_volatileLock);
+}
+
+- (void)phxUnregisterVolatileResource:(id)res
+{
+    if (!res || !_volatileLockInit) {
+        return;
+    }
+    pthread_mutex_lock(&_volatileLock);
+    if (_volatileResources) {
+        [_volatileResources removeObject:res];
+    }
+    pthread_mutex_unlock(&_volatileLock);
+}
+
+- (uint64_t)phxPurgeVolatileResourcesTargetBytes:(uint64_t)targetBytes
+{
+    if (!_volatileLockInit) {
+        return 0ull;
+    }
+    NSArray *snapshot = nil;
+    pthread_mutex_lock(&_volatileLock);
+    if (_volatileResources && _volatileResources.count > 0u) {
+        snapshot = [_volatileResources allObjects];
+    }
+    pthread_mutex_unlock(&_volatileLock);
+    if (!snapshot || snapshot.count == 0u) {
+        return 0ull;
+    }
+
+    uint64_t reclaimed = 0ull;
+    for (id obj in snapshot) {
+        uint64_t freed = 0ull;
+        if ([obj isKindOfClass:[PhxMTLBuffer class]]) {
+            freed = [static_cast<PhxMTLBuffer *>(obj) phxPurgeIfVolatile];
+        } else if ([obj isKindOfClass:[PhxMTLTexture class]]) {
+            freed = [static_cast<PhxMTLTexture *>(obj) phxPurgeIfVolatile];
+        } else if ([obj isKindOfClass:[PhxMTLHeap class]]) {
+            freed = [static_cast<PhxMTLHeap *>(obj) phxPurgeIfVolatile];
+        }
+        reclaimed += freed;
+        if (targetBytes > 0ull && reclaimed >= targetBytes) {
+            break;
+        }
+    }
+    if (reclaimed > 0ull) {
+        _purgedBytesTotal.fetch_add(reclaimed, std::memory_order_relaxed);
+    }
+    return reclaimed;
+}
+
+- (uint64_t)phxHandleMemoryPressureFlags:(unsigned long)flags
+{
+    if (_drainingDealloc) {
+        return 0ull;
+    }
+    _memPressureEvents.fetch_add(1u, std::memory_order_relaxed);
+    const uint64_t before = phx_dev_live_bo_bytes(_dev);
+    [self phxDrainBoCache];
+    (void)[self phxReclaimIdleSlabs];
+    uint64_t purged = [self phxPurgeVolatileResourcesTargetBytes:0ull];
+    if ((flags & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0ul) {
+        [self phxDrainIOSurfaceCache];
+        [self phxFlushReaperBoundedMs:_isWindowServer ? 50u : 500u];
+    }
+    const uint64_t after = phx_dev_live_bo_bytes(_dev);
+    const uint64_t delta = (before > after) ? (before - after) : 0ull;
+    const uint64_t total = (delta > purged) ? delta : purged;
+    if (phx_diag_level() >= 1) {
+        phx_diag_log("memoryPressure(flags=0x%lx): purged=%llu reclaimed=%llu live=%llu",
+                     flags,
+                     static_cast<unsigned long long>(purged),
+                     static_cast<unsigned long long>(total),
+                     static_cast<unsigned long long>(after));
+    }
+    return total;
 }
 
 - (void)phxDrainCachesForBoPressure
@@ -1316,6 +1512,7 @@ static inline bool phx_on_device_reaper_queue(PhxMTLDevice *dev)
     [self phxDrainIOSurfaceCache];
     [self phxDrainBoCache];
     (void)[self phxReclaimIdleSlabs];
+    (void)[self phxPurgeVolatileResourcesTargetBytes:0ull];
     /* Wait briefly for async reaper frees to release VRAM/GTT handles, bounded so
      * WindowServer's main thread can never hit the 40s watchdog if a GPU fence stalls. */
     [self phxFlushReaperBoundedMs:_isWindowServer ? 150u : 2000u];
@@ -1470,6 +1667,10 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
  * -------------------------------------------------------------------------- */
 - (NSString *)name
 {
+    const char *envName = getenv("PHX_MTL_DEVICE_NAME");
+    if (envName && envName[0] != '\0') {
+        return [NSString stringWithUTF8String:envName];
+    }
     return @"AMD Radeon 780M (PhxNativeMetal)";
 }
 
@@ -1542,8 +1743,12 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
 - (BOOL)hasUnifiedMemory { return YES; }
-- (uint64_t)recommendedMaxWorkingSetSize { return kPhxMaxWorkingSet; }
-- (NSUInteger)maxBufferLength { return kPhxMaxBufferLength; }
+- (uint64_t)recommendedMaxWorkingSetSize {
+    return _recommendedMaxWorkingSetSize ? _recommendedMaxWorkingSetSize : kPhxMaxWorkingSet;
+}
+- (NSUInteger)maxBufferLength {
+    return _maxBufferLength ? _maxBufferLength : kPhxMaxBufferLength;
+}
 
 - (MTLSize)maxThreadsPerThreadgroup
 {
@@ -2039,11 +2244,12 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
  * -------------------------------------------------------------------------- */
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
 {
-    if (!_dev || length == 0u || length > kPhxMaxBufferLength) {
+    const NSUInteger maxLen = [self maxBufferLength];
+    if (!_dev || length == 0u || length > maxLen) {
         if (phx_diag_level() >= 1) {
             phx_diag_log("newBufferWithLength: nil (len=%lu opts=0x%lx max=%lu)",
                          (unsigned long)length, (unsigned long)options,
-                         (unsigned long)kPhxMaxBufferLength);
+                         (unsigned long)maxLen);
         }
         return nil;
     }
@@ -2055,8 +2261,10 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
         phx_slab_pool_t *pool = (sm == MTLStorageModePrivate) ? &_privateSlabPool : &_sharedSlabPool;
         phx_slab_alloc_t sa{};
         if (phx_slab_alloc(pool, static_cast<uint64_t>(length), kPhxSlabMinAlign, &sa) == 0) {
-            if (sa.cpu_ptr != nullptr) {
-                memset(sa.cpu_ptr, 0, static_cast<size_t>(sa.size));
+            if (sm == MTLStorageModePrivate || sa.cpu_ptr != nullptr) {
+                if (sa.cpu_ptr != nullptr && sm != MTLStorageModePrivate) {
+                    memset(sa.cpu_ptr, 0, static_cast<size_t>(sa.size));
+                }
                 PhxMTLBuffer *buf = [[PhxMTLBuffer alloc] initWithDevice:self
                                                                slabAlloc:&sa
                                                                   length:length
@@ -2077,7 +2285,7 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
     const uint64_t boSize = (static_cast<uint64_t>(length) + 4095ull) & ~4095ull;
     phx_bo_t *bo = nullptr;
     const int rc = phx_alloc_mtl_bo_for_device(self, boSize, 4096ull, sm, 0u,
-                                               /*needZero=*/true, &bo);
+                                               /*needZero=*/(sm != MTLStorageModePrivate), &bo);
     if (rc != 0 || !bo || (sm != MTLStorageModePrivate && !bo->cpu_ptr)) {
         if (bo) {
             [self phxRecycleOrFreeBo:bo storageMode:sm timeoutGen:tgen];
@@ -2112,7 +2320,7 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
                              length:(NSUInteger)length
                             options:(MTLResourceOptions)options
 {
-    if (!_dev || !pointer || length == 0u || length > kPhxMaxBufferLength) {
+    if (!_dev || !pointer || length == 0u || length > [self maxBufferLength]) {
         return nil;
     }
 
@@ -2185,7 +2393,8 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
 {
     const MTLStorageMode reqMode = static_cast<MTLStorageMode>(
         (options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift);
-    if (!_dev || !pointer || length == 0u || length > kPhxMaxBufferLength ||
+    const NSUInteger maxLen = [self maxBufferLength];
+    if (!_dev || !pointer || length == 0u || length > maxLen ||
         reqMode == MTLStorageModePrivate || reqMode == MTLStorageModeMemoryless) {
         return nil;
     }
@@ -2194,20 +2403,29 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
         return nil;
     }
 
+    /* M10A Apple Silicon-class zero-copy host import: wrap ANY valid pointer & length
+     * in its exact page-aligned envelope [pageBase, pageBase + impSpan) with boOffset = pageOff.
+     * Supports arbitrary non-4K lengths and sub-page slices of mmap()'d GGUF/MLX weights with 0 copy! */
     phx_bo_t *bo = nullptr;
     const uintptr_t addr = reinterpret_cast<uintptr_t>(pointer);
-    if ((addr & 0xFFFu) == 0u && (length & 0xFFFu) == 0u) {
+    const uintptr_t pageBase = addr & ~static_cast<uintptr_t>(0xFFFull);
+    const size_t pageOff = static_cast<size_t>(addr - pageBase);
+    if (pageBase != 0u &&
+        pageOff <= SIZE_MAX - length &&
+        static_cast<uint64_t>(pageOff) + static_cast<uint64_t>(length) <= UINT64_MAX - 4095ull) {
+        const uint64_t impSpan =
+            (static_cast<uint64_t>(pageOff) + static_cast<uint64_t>(length) + 4095ull) & ~4095ull;
         int irc = phx_bo_import_host(_dev,
-                                     pointer,
-                                     static_cast<uint64_t>(length),
+                                     reinterpret_cast<void *>(pageBase),
+                                     impSpan,
                                      0u,
                                      0u,
                                      &bo);
-        if (irc == ENOMEM) {
+        if (irc == ENOMEM || irc == ENOSPC) {
             [self phxDrainCachesForBoPressure];
             irc = phx_bo_import_host(_dev,
-                                     pointer,
-                                     static_cast<uint64_t>(length),
+                                     reinterpret_cast<void *>(pageBase),
+                                     impSpan,
                                      0u,
                                      0u,
                                      &bo);
@@ -2215,6 +2433,7 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
         if (irc == 0 && bo != nullptr) {
             PhxMTLBuffer *buf = [[PhxMTLBuffer alloc] initWithDevice:self
                                                                   bo:bo
+                                                            boOffset:pageOff
                                                               length:length
                                                              options:options
                                                              hostPtr:pointer

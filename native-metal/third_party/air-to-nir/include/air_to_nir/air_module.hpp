@@ -225,6 +225,7 @@ enum class AirArgKind : uint8_t {
     ThreadPosInThreadgroup,
     ThreadgroupPosInGrid,
     ThreadsPerThreadgroup,
+    DispatchThreadsPerThreadgroup,
     ThreadgroupsPerGrid,
     ThreadIndexInThreadgroup,
     ThreadIndexInSimdgroup,

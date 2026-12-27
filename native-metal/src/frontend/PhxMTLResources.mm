@@ -308,6 +308,25 @@ gfx11_sampler_border_t phx_map_sampler_border(MTLSamplerBorderColor c)
                       zeroCopy:(BOOL)zeroCopy
                    deallocator:(void (^)(void *, NSUInteger))deallocator
 {
+    return [self initWithDevice:device
+                             bo:bo
+                       boOffset:0u
+                         length:length
+                        options:options
+                        hostPtr:hostPtr
+                       zeroCopy:zeroCopy
+                    deallocator:deallocator];
+}
+
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                            bo:(phx_bo_t *)bo
+                      boOffset:(NSUInteger)boOffset
+                        length:(NSUInteger)length
+                       options:(MTLResourceOptions)options
+                       hostPtr:(void *)hostPtr
+                      zeroCopy:(BOOL)zeroCopy
+                   deallocator:(void (^)(void *, NSUInteger))deallocator
+{
     self = [super init];
     if (!self) {
         return nil;
@@ -322,8 +341,9 @@ gfx11_sampler_border_t phx_map_sampler_border(MTLSamplerBorderColor c)
                                     MTLResourceStorageModeShift);
     _purgeableState = MTLPurgeableStateNonVolatile;
     _hostPtr = hostPtr;
-    _boOffset = 0u;
+    _boOffset = boOffset;
     _heapAllocSize = 0u;
+    _heapBackingIdx = 0u;
     _ownsBo = YES;
     _aliasable = NO;
     _allocTimeoutGen = device ? device->_gpuTimeoutGen.load(std::memory_order_acquire) : 0u;
@@ -408,9 +428,18 @@ gfx11_sampler_border_t phx_map_sampler_border(MTLSamplerBorderColor c)
 
 - (void)dealloc
 {
-    if (_heap && _heapAllocSize > 0u) {
-        [_heap phxFreeRange:_heapOffset size:_heapAllocSize];
-        _heapAllocSize = 0u;
+    if (_purgeableState == MTLPurgeableStateVolatile && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
+    if (_heap) {
+        if (_heapAllocSize > 0u) {
+            [_heap phxFreeRange:_heapOffset size:_heapAllocSize];
+            _heapAllocSize = 0u;
+        }
+        if (_heapBackingIdx != 0u) {
+            [_heap phxReleaseBackingRef:_heapBackingIdx];
+            _heapBackingIdx = 0u;
+        }
     }
     if (_slabAlloc.pool) {
         const bool timedOut =
@@ -435,13 +464,16 @@ gfx11_sampler_border_t phx_map_sampler_border(MTLSamplerBorderColor c)
 
 - (void *)contents
 {
+    if (_storageMode == MTLStorageModePrivate || !_bo) {
+        return nullptr;
+    }
     if (_zeroCopy) {
         return _hostPtr;
     }
     if (_hostPtr && _storageMode == MTLStorageModeManaged) {
         return _hostPtr;
     }
-    if (!_bo || !_bo->cpu_ptr) {
+    if (!_bo->cpu_ptr) {
         return nullptr;
     }
     return static_cast<uint8_t *>(_bo->cpu_ptr) + _boOffset;
@@ -513,26 +545,91 @@ gfx11_sampler_border_t phx_map_sampler_border(MTLSamplerBorderColor c)
     }
 }
 
+- (uint64_t)phxPurgeIfVolatile
+{
+    phx_bo_t *dropBo = nullptr;
+    uint64_t freed = 0ull;
+    @synchronized(self) {
+        if (_purgeableState != MTLPurgeableStateVolatile) {
+            return 0ull;
+        }
+        if (_bo && _ownsBo && !_heap && !_zeroCopy && !_slabAlloc.pool) {
+            dropBo = _bo;
+            freed = dropBo->size;
+            _bo = nullptr;
+            _purgeableState = MTLPurgeableStateEmpty;
+        }
+    }
+    if (dropBo) {
+        if (_device) {
+            [_device phxUnregisterVolatileResource:self];
+            phx_bo_free(_device->_dev, dropBo);
+        } else {
+            phx_bo_free(nullptr, dropBo);
+        }
+    }
+    return freed;
+}
+
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
 {
+    MTLPurgeableState prev = MTLPurgeableStateNonVolatile;
+    phx_bo_t *dropBo = nullptr;
+    bool regVol = false;
+    bool unregVol = false;
     @synchronized(self) {
-        MTLPurgeableState prev = _purgeableState;
-        if (state != MTLPurgeableStateKeepCurrent) {
-            _purgeableState = state;
+        prev = _purgeableState;
+        if (state == MTLPurgeableStateKeepCurrent) {
+            return prev;
         }
-        return prev;
+        if (prev == MTLPurgeableStateEmpty) {
+            /* Metal spec: once Empty, contents are discarded and state stays Empty. */
+            return MTLPurgeableStateEmpty;
+        }
+        if (state == MTLPurgeableStateEmpty) {
+            if (_bo && _ownsBo && !_heap && !_zeroCopy && !_slabAlloc.pool) {
+                dropBo = _bo;
+                _bo = nullptr;
+            }
+            _purgeableState = MTLPurgeableStateEmpty;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        } else if (state == MTLPurgeableStateVolatile) {
+            _purgeableState = MTLPurgeableStateVolatile;
+            if (prev != MTLPurgeableStateVolatile && _ownsBo && !_heap && !_zeroCopy && !_slabAlloc.pool) {
+                regVol = true;
+            }
+        } else if (state == MTLPurgeableStateNonVolatile) {
+            _purgeableState = MTLPurgeableStateNonVolatile;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        }
     }
+    if (regVol && _device) {
+        [_device phxRegisterVolatileResource:self];
+    } else if (unregVol && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
+    if (dropBo) {
+        phx_bo_free(_device ? _device->_dev : nullptr, dropBo);
+    }
+    return prev;
 }
 
 - (NSUInteger)allocatedSize
 {
+    if (_purgeableState == MTLPurgeableStateEmpty && !_bo) {
+        return 0u;
+    }
     if (_heap) {
         return _length;
     }
     if (_slabAlloc.pool) {
         return static_cast<NSUInteger>(_slabAlloc.size);
     }
-    return _bo ? static_cast<NSUInteger>(_bo->size) : _length;
+    return _bo ? static_cast<NSUInteger>(_bo->size) : 0u;
 }
 
 - (id<MTLHeap>)heap { return _heap; }
@@ -1426,7 +1523,7 @@ PhxIOSurfaceBacking *phx_create_iosurface_backing(PhxMTLDevice *device,
                                                             boSize,
                                                             align,
                                                             desc.storageMode,
-                                                            0u,
+                                                            clay.dcc_enabled ? PHX_BO_CPU_MAP : 0u,
                                                             /*needZero=*/false,
                                                             &tiledBo);
                 if (trc != 0 || !tiledBo) {
@@ -2360,9 +2457,18 @@ PhxIOSurfaceBacking *phx_create_iosurface_backing(PhxMTLDevice *device,
             (_device && _srdTimeoutGen != _device->_gpuTimeoutGen.load(std::memory_order_acquire));
         phx_slab_free(&_srdAlloc, timedOut);
     }
-    if (_heap && _heapAllocSize > 0u) {
-        [_heap phxFreeRange:_heapOffset size:_heapAllocSize];
-        _heapAllocSize = 0u;
+    if (_purgeableState == MTLPurgeableStateVolatile && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
+    if (_heap) {
+        if (_heapAllocSize > 0u) {
+            [_heap phxFreeRange:_heapOffset size:_heapAllocSize];
+            _heapAllocSize = 0u;
+        }
+        if (_heapBackingIdx != 0u) {
+            [_heap phxReleaseBackingRef:_heapBackingIdx];
+            _heapBackingIdx = 0u;
+        }
     }
     /* Release _ioBacking while _device is still alive and BEFORE releasing _iosurface. */
     _ioBacking = nil;
@@ -4128,19 +4234,97 @@ PhxIOSurfaceBacking *phx_create_iosurface_backing(PhxMTLDevice *device,
     }
 }
 
+- (uint64_t)phxPurgeIfVolatile
+{
+    phx_bo_t *dropBo = nullptr;
+    uint64_t freed = 0ull;
+    @synchronized(self) {
+        if (_purgeableState != MTLPurgeableStateVolatile) {
+            return 0ull;
+        }
+        const bool standalone =
+            (_bo && _ownsBo && !_heap && !_iosurface && !_ioBacking &&
+             !_parentTexture && !_parentBuffer && !_isSparse && !_slabAlloc.pool);
+        if (standalone) {
+            dropBo = _bo;
+            freed = dropBo->size;
+            _bo = nullptr;
+            _gpuVA = 0ull;
+            _zGpuVA = 0ull;
+            _sGpuVA = 0ull;
+            _dccMetaVA = 0ull;
+            _purgeableState = MTLPurgeableStateEmpty;
+        }
+    }
+    if (dropBo) {
+        if (_device) {
+            [_device phxUnregisterVolatileResource:self];
+            phx_bo_free(_device->_dev, dropBo);
+        } else {
+            phx_bo_free(nullptr, dropBo);
+        }
+    }
+    return freed;
+}
+
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
 {
+    MTLPurgeableState prev = MTLPurgeableStateNonVolatile;
+    phx_bo_t *dropBo = nullptr;
+    bool regVol = false;
+    bool unregVol = false;
     @synchronized(self) {
-        MTLPurgeableState prev = _purgeableState;
-        if (state != MTLPurgeableStateKeepCurrent) {
-            _purgeableState = state;
+        prev = _purgeableState;
+        if (state == MTLPurgeableStateKeepCurrent) {
+            return prev;
         }
-        return prev;
+        if (prev == MTLPurgeableStateEmpty) {
+            return MTLPurgeableStateEmpty;
+        }
+        const bool standalone =
+            (_ownsBo && !_heap && !_iosurface && !_ioBacking &&
+             !_parentTexture && !_parentBuffer && !_isSparse && !_slabAlloc.pool);
+        if (state == MTLPurgeableStateEmpty) {
+            if (standalone && _bo) {
+                dropBo = _bo;
+                _bo = nullptr;
+                _gpuVA = 0ull;
+                _zGpuVA = 0ull;
+                _sGpuVA = 0ull;
+                _dccMetaVA = 0ull;
+            }
+            _purgeableState = MTLPurgeableStateEmpty;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        } else if (state == MTLPurgeableStateVolatile) {
+            _purgeableState = MTLPurgeableStateVolatile;
+            if (prev != MTLPurgeableStateVolatile && standalone) {
+                regVol = true;
+            }
+        } else if (state == MTLPurgeableStateNonVolatile) {
+            _purgeableState = MTLPurgeableStateNonVolatile;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        }
     }
+    if (regVol && _device) {
+        [_device phxRegisterVolatileResource:self];
+    } else if (unregVol && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
+    if (dropBo) {
+        phx_bo_free(_device ? _device->_dev : nullptr, dropBo);
+    }
+    return prev;
 }
 
 - (NSUInteger)allocatedSize
 {
+    if (_purgeableState == MTLPurgeableStateEmpty && !_bo) {
+        return 0u;
+    }
     if (_isDepthStencil) {
         return static_cast<NSUInteger>(_dsLayout.total_size);
     }
@@ -4160,7 +4344,7 @@ PhxIOSurfaceBacking *phx_create_iosurface_backing(PhxMTLDevice *device,
     if (_parentTexture) {
         return [_parentTexture allocatedSize];
     }
-    return _bo ? static_cast<NSUInteger>(_bo->size) : (_bytesPerRow * _height);
+    return _bo ? static_cast<NSUInteger>(_bo->size) : 0u;
 }
 
 - (id<MTLHeap>)heap { return _heap; }
@@ -5042,8 +5226,12 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
                            NSUInteger *outOff,
                            phx_bo_t **outBo,
                            NSUInteger *outBoOff,
-                           BOOL *outOwnsBo)
+                           BOOL *outOwnsBo,
+                           uint32_t *outBackingIdx)
 {
+    if (outBackingIdx) {
+        *outBackingIdx = 0u;
+    }
     const NSUInteger a = (align > 1u) ? align : 1u;
     if (!h || size == 0u || (a & (a - 1u)) != 0u || size > h->_size ||
         !h->_device || !h->_device->_dev) {
@@ -5127,6 +5315,7 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     phx_bo_t *resBo = nullptr;
     NSUInteger resBoOff = 0u;
     BOOL resOwns = NO;
+    uint32_t resBackingIdx = 0u;
 
     if (h->_slotBytes > 0u && h->_slotOwner != nullptr && h->_numSlots > 0u) {
         const uint32_t s0 = static_cast<uint32_t>(bestOff / h->_slotBytes);
@@ -5140,27 +5329,44 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
                     break;
                 }
             }
-            if (same && own > 0u && own <= h->_backingCount) {
-                const PhxHeapBacking &bk = h->_backings[own - 1u];
+            if (same && own > 0u && own <= h->_backingCount && h->_backings[own - 1u].bo != nullptr) {
+                PhxHeapBacking &bk = h->_backings[own - 1u];
+                bk.liveRefs++;
                 resBo = bk.bo;
                 resBoOff = bestOff - bk.base;
                 resOwns = NO;
-            } else if (same && own == 0u && phx_heap_grow_backings(h)) {
+                resBackingIdx = own;
+            } else if (same && own == 0u) {
                 const NSUInteger base = static_cast<NSUInteger>(s0) * h->_slotBytes;
                 const NSUInteger rawEnd = static_cast<NSUInteger>(s1 + 1u) * h->_slotBytes;
                 const NSUInteger end = (rawEnd < h->_size) ? rawEnd : h->_size;
                 const uint64_t span = static_cast<uint64_t>(end - base);
-                phx_bo_t *slotBo = nullptr;
-                if (phx_alloc_mtl_bo(h->_device->_dev, span, 65536ull,
-                                     h->_storageMode, 0u, &slotBo) == 0 && slotBo) {
-                    h->_backings[h->_backingCount++] = PhxHeapBacking{ slotBo, base };
-                    for (uint32_t s = s0; s <= s1; ++s) {
-                        h->_slotOwner[s] = h->_backingCount;
+                /* Reuse an empty reclaimed backing entry before growing _backings. */
+                uint32_t slotIdx = h->_backingCount;
+                for (uint32_t k = 0u; k < h->_backingCount; ++k) {
+                    if (h->_backings[k].bo == nullptr) {
+                        slotIdx = k;
+                        break;
                     }
-                    h->_allocatedBytes += static_cast<NSUInteger>(slotBo->size);
-                    resBo = slotBo;
-                    resBoOff = bestOff - base;
-                    resOwns = NO;
+                }
+                if (slotIdx < h->_backingCount || phx_heap_grow_backings(h)) {
+                    phx_bo_t *slotBo = nullptr;
+                    if (phx_alloc_mtl_bo(h->_device->_dev, span, 65536ull,
+                                         h->_storageMode, 0u, &slotBo) == 0 && slotBo) {
+                        if (slotIdx == h->_backingCount) {
+                            h->_backingCount++;
+                        }
+                        h->_backings[slotIdx] = PhxHeapBacking{ slotBo, base, end, 1u };
+                        const uint32_t newOwn = slotIdx + 1u;
+                        for (uint32_t s = s0; s <= s1; ++s) {
+                            h->_slotOwner[s] = newOwn;
+                        }
+                        h->_allocatedBytes += static_cast<NSUInteger>(slotBo->size);
+                        resBo = slotBo;
+                        resBoOff = bestOff - base;
+                        resOwns = NO;
+                        resBackingIdx = newOwn;
+                    }
                 }
             }
         }
@@ -5182,12 +5388,16 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         resBo = fbBo;
         resBoOff = 0u;
         resOwns = YES;
+        resBackingIdx = 0u;
     }
 
     *outOff = bestOff;
     *outBo = resBo;
     *outBoOff = resBoOff;
     *outOwnsBo = resOwns;
+    if (outBackingIdx) {
+        *outBackingIdx = resBackingIdx;
+    }
     return true;
 }
 
@@ -5205,9 +5415,11 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     if (!device || !device->_dev || !desc || desc.size == 0u) {
         return nil;
     }
-    const NSUInteger maxSz = (desc.type == MTLHeapTypePlacement)
-                                 ? kPhxHeapMaxPlacement
-                                 : kPhxHeapMaxAutomatic;
+    const NSUInteger devMaxBuf = [device maxBufferLength];
+    const NSUInteger devMaxWs = static_cast<NSUInteger>([device recommendedMaxWorkingSetSize]);
+    const NSUInteger maxPlacement = (devMaxBuf > kPhxHeapMaxPlacement) ? devMaxBuf : kPhxHeapMaxPlacement;
+    const NSUInteger maxAutomatic = (devMaxWs > kPhxHeapMaxAutomatic) ? devMaxWs : kPhxHeapMaxAutomatic;
+    const NSUInteger maxSz = (desc.type == MTLHeapTypePlacement) ? maxPlacement : maxAutomatic;
     if (desc.size > maxSz) {
         return nil;
     }
@@ -5293,6 +5505,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
 
 - (void)dealloc
 {
+    if (_purgeableState == MTLPurgeableStateVolatile && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
     if (_bo) {
         phx_bo_free(_device ? _device->_dev : nullptr, _bo);
         _bo = nullptr;
@@ -5332,6 +5547,127 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     pthread_mutex_lock(&_lock);
     phx_heap_free_locked(self, offset, size);
     pthread_mutex_unlock(&_lock);
+}
+
+- (void)phxReleaseBackingRef:(uint32_t)backingIdx
+{
+    if (!_lockInit || backingIdx == 0u) {
+        return;
+    }
+    pthread_mutex_lock(&_lock);
+    if (backingIdx == UINT32_MAX) {
+        if (_placementLiveRefs > 0u) {
+            _placementLiveRefs--;
+        }
+    } else if (backingIdx <= _backingCount) {
+        PhxHeapBacking &bk = _backings[backingIdx - 1u];
+        if (bk.liveRefs > 0u) {
+            bk.liveRefs--;
+        }
+    }
+    pthread_mutex_unlock(&_lock);
+}
+
+- (uint64_t)phxReclaimUnusedBackings
+{
+    if (!_lockInit || _heapType != MTLHeapTypeAutomatic || !_backings || _backingCount == 0u) {
+        return 0ull;
+    }
+    std::vector<phx_bo_t *> toFree;
+    uint64_t reclaimed = 0ull;
+    pthread_mutex_lock(&_lock);
+    for (uint32_t k = 0u; k < _backingCount; ++k) {
+        PhxHeapBacking &bk = _backings[k];
+        if (!bk.bo || bk.liveRefs != 0u || bk.end <= bk.base) {
+            continue;
+        }
+        bool fullyFree = false;
+        for (uint32_t r = 0u; r < _freeCount; ++r) {
+            if (_freeRanges[r].off <= bk.base &&
+                (_freeRanges[r].off + _freeRanges[r].len) >= bk.end) {
+                fullyFree = true;
+                break;
+            }
+        }
+        if (!fullyFree) {
+            continue;
+        }
+        const uint32_t ownId = k + 1u;
+        for (uint32_t s = 0u; s < _numSlots; ++s) {
+            if (_slotOwner[s] == ownId) {
+                _slotOwner[s] = 0u;
+            }
+        }
+        const uint64_t sz = bk.bo->size;
+        _allocatedBytes = (_allocatedBytes >= sz) ? (_allocatedBytes - static_cast<NSUInteger>(sz)) : 0u;
+        toFree.push_back(bk.bo);
+        bk.bo = nullptr;
+        bk.base = 0u;
+        bk.end = 0u;
+        reclaimed += sz;
+    }
+    pthread_mutex_unlock(&_lock);
+
+    phx_dev_t *rawDev = _device ? _device->_dev : nullptr;
+    for (phx_bo_t *bo : toFree) {
+        phx_bo_free(rawDev, bo);
+    }
+    return reclaimed;
+}
+
+- (uint64_t)phxPurgeIfVolatile
+{
+    bool isVol = false;
+    @synchronized(self) {
+        isVol = (_purgeableState == MTLPurgeableStateVolatile);
+    }
+    if (!isVol) {
+        return 0ull;
+    }
+    if (_heapType == MTLHeapTypeAutomatic) {
+        const uint64_t freed = [self phxReclaimUnusedBackings];
+        bool nowEmpty = false;
+        pthread_mutex_lock(&_lock);
+        nowEmpty = (_usedSize == 0u && _allocatedBytes == 0u);
+        pthread_mutex_unlock(&_lock);
+        if (nowEmpty) {
+            @synchronized(self) {
+                if (_purgeableState == MTLPurgeableStateVolatile) {
+                    _purgeableState = MTLPurgeableStateEmpty;
+                }
+            }
+            if (_device) {
+                [_device phxUnregisterVolatileResource:self];
+            }
+        }
+        return freed;
+    }
+    phx_bo_t *dropBo = nullptr;
+    uint64_t freed = 0ull;
+    pthread_mutex_lock(&_lock);
+    const bool idle = (_heapType == MTLHeapTypePlacement)
+                          ? (_placementLiveRefs == 0u)
+                          : (_usedSize == 0u && _placementLiveRefs == 0u);
+    if (_bo && idle) {
+        dropBo = _bo;
+        freed = dropBo->size;
+        _bo = nullptr;
+        _allocatedBytes = 0u;
+        _usedSize = 0u;
+    }
+    pthread_mutex_unlock(&_lock);
+    if (dropBo) {
+        @synchronized(self) {
+            _purgeableState = MTLPurgeableStateEmpty;
+        }
+        if (_device) {
+            [_device phxUnregisterVolatileResource:self];
+            phx_bo_free(_device->_dev, dropBo);
+        } else {
+            phx_bo_free(nullptr, dropBo);
+        }
+    }
+    return freed;
 }
 
 - (uint32_t)phxAllocSparseTile
@@ -5398,7 +5734,10 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
 - (NSUInteger)currentAllocatedSize
 {
     if (_heapType == MTLHeapTypePlacement || _heapType == MTLHeapTypeSparse) {
-        return _size;
+        pthread_mutex_lock(&_lock);
+        const NSUInteger a = _bo ? _allocatedBytes : 0u;
+        pthread_mutex_unlock(&_lock);
+        return a;
     }
     pthread_mutex_lock(&_lock);
     const NSUInteger a = _allocatedBytes;
@@ -5452,13 +5791,63 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
 
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
 {
+    MTLPurgeableState prev = MTLPurgeableStateNonVolatile;
+    bool regVol = false;
+    bool unregVol = false;
+    bool doEmpty = false;
     @synchronized(self) {
-        MTLPurgeableState prev = _purgeableState;
-        if (state != MTLPurgeableStateKeepCurrent) {
-            _purgeableState = state;
+        prev = _purgeableState;
+        if (state == MTLPurgeableStateKeepCurrent) {
+            return prev;
         }
-        return prev;
+        if (prev == MTLPurgeableStateEmpty) {
+            return MTLPurgeableStateEmpty;
+        }
+        if (state == MTLPurgeableStateEmpty) {
+            _purgeableState = MTLPurgeableStateEmpty;
+            doEmpty = true;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        } else if (state == MTLPurgeableStateVolatile) {
+            _purgeableState = MTLPurgeableStateVolatile;
+            if (prev != MTLPurgeableStateVolatile) {
+                regVol = true;
+            }
+        } else if (state == MTLPurgeableStateNonVolatile) {
+            _purgeableState = MTLPurgeableStateNonVolatile;
+            if (prev == MTLPurgeableStateVolatile) {
+                unregVol = true;
+            }
+        }
     }
+    if (regVol && _device) {
+        [_device phxRegisterVolatileResource:self];
+    } else if (unregVol && _device) {
+        [_device phxUnregisterVolatileResource:self];
+    }
+    if (doEmpty) {
+        if (_heapType == MTLHeapTypeAutomatic) {
+            (void)[self phxReclaimUnusedBackings];
+        } else {
+            phx_bo_t *dropBo = nullptr;
+            pthread_mutex_lock(&_lock);
+            const bool idle = (_heapType == MTLHeapTypePlacement)
+                                  ? (_placementLiveRefs == 0u)
+                                  : (_usedSize == 0u && _placementLiveRefs == 0u);
+            if (_bo && idle) {
+                dropBo = _bo;
+                _bo = nullptr;
+                _allocatedBytes = 0u;
+                _usedSize = 0u;
+            }
+            pthread_mutex_unlock(&_lock);
+            if (dropBo) {
+                phx_bo_free(_device ? _device->_dev : nullptr, dropBo);
+            }
+        }
+    }
+    return prev;
 }
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length
@@ -5484,8 +5873,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     phx_bo_t *bo = nullptr;
     NSUInteger boOff = 0u;
     BOOL ownsBo = NO;
+    uint32_t backingIdx = 0u;
     pthread_mutex_lock(&_lock);
-    const bool ok = phx_heap_alloc_locked(self, charge, align, &off, &bo, &boOff, &ownsBo);
+    const bool ok = phx_heap_alloc_locked(self, charge, align, &off, &bo, &boOff, &ownsBo, &backingIdx);
     pthread_mutex_unlock(&_lock);
     if (!ok || !bo) {
         if (phx_diag_level() >= 1) {
@@ -5505,6 +5895,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
                                                    options:options];
     if (!buf) {
         [self phxFreeRange:off size:charge];
+        if (backingIdx != 0u) {
+            [self phxReleaseBackingRef:backingIdx];
+        }
         if (ownsBo) {
             phx_bo_free(_device ? _device->_dev : nullptr, bo);
         }
@@ -5513,6 +5906,7 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         }
         return nil;
     }
+    buf->_heapBackingIdx = backingIdx;
     return buf;
 }
 
@@ -5531,18 +5925,30 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         return nil;
     }
     pthread_mutex_lock(&_lock);
+    if (!_bo) {
+        pthread_mutex_unlock(&_lock);
+        return nil;
+    }
     if (offset + length > _usedSize) {
         _usedSize = offset + length;
     }
+    _placementLiveRefs++;
+    phx_bo_t *pbo = _bo;
     pthread_mutex_unlock(&_lock);
-    return [[PhxMTLBuffer alloc] initWithHeap:self
-                                   heapOffset:offset
-                                           bo:_bo
-                                     boOffset:offset
-                                    allocSize:0u
-                                       ownsBo:NO
-                                       length:length
-                                      options:options];
+    PhxMTLBuffer *buf = [[PhxMTLBuffer alloc] initWithHeap:self
+                                                heapOffset:offset
+                                                        bo:pbo
+                                                  boOffset:offset
+                                                 allocSize:0u
+                                                    ownsBo:NO
+                                                    length:length
+                                                   options:options];
+    if (!buf) {
+        [self phxReleaseBackingRef:UINT32_MAX];
+        return nil;
+    }
+    buf->_heapBackingIdx = UINT32_MAX;
+    return buf;
 }
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
@@ -5579,8 +5985,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     phx_bo_t *bo = nullptr;
     NSUInteger boOff = 0u;
     BOOL ownsBo = NO;
+    uint32_t backingIdx = 0u;
     pthread_mutex_lock(&_lock);
-    const bool ok = phx_heap_alloc_locked(self, sa.size, sa.align, &off, &bo, &boOff, &ownsBo);
+    const bool ok = phx_heap_alloc_locked(self, sa.size, sa.align, &off, &bo, &boOff, &ownsBo, &backingIdx);
     pthread_mutex_unlock(&_lock);
     if (!ok || !bo) {
         if (phx_diag_level() >= 1) {
@@ -5599,6 +6006,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
                                                   descriptor:descriptor];
     if (!tex) {
         [self phxFreeRange:off size:sa.size];
+        if (backingIdx != 0u) {
+            [self phxReleaseBackingRef:backingIdx];
+        }
         if (ownsBo) {
             phx_bo_free(_device ? _device->_dev : nullptr, bo);
         }
@@ -5610,6 +6020,7 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         }
         return nil;
     }
+    tex->_heapBackingIdx = backingIdx;
     return tex;
 }
 
@@ -5641,17 +6052,29 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         return nil;
     }
     pthread_mutex_lock(&_lock);
+    if (!_bo) {
+        pthread_mutex_unlock(&_lock);
+        return nil;
+    }
     if (offset + sa.size > _usedSize) {
         _usedSize = offset + sa.size;
     }
+    _placementLiveRefs++;
+    phx_bo_t *pbo = _bo;
     pthread_mutex_unlock(&_lock);
-    return [[PhxMTLTexture alloc] initWithHeap:self
-                                    heapOffset:offset
-                                            bo:_bo
-                                      boOffset:offset
-                                     allocSize:0u
-                                        ownsBo:NO
-                                    descriptor:descriptor];
+    PhxMTLTexture *tex = [[PhxMTLTexture alloc] initWithHeap:self
+                                                  heapOffset:offset
+                                                          bo:pbo
+                                                    boOffset:offset
+                                                   allocSize:0u
+                                                      ownsBo:NO
+                                                  descriptor:descriptor];
+    if (!tex) {
+        [self phxReleaseBackingRef:UINT32_MAX];
+        return nil;
+    }
+    tex->_heapBackingIdx = UINT32_MAX;
+    return tex;
 }
 
 - (nullable id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
@@ -5666,8 +6089,9 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
     phx_bo_t *bo = nullptr;
     NSUInteger boOff = 0u;
     BOOL ownsBo = NO;
+    uint32_t backingIdx = 0u;
     pthread_mutex_lock(&_lock);
-    const bool ok = phx_heap_alloc_locked(self, charge, align, &off, &bo, &boOff, &ownsBo);
+    const bool ok = phx_heap_alloc_locked(self, charge, align, &off, &bo, &boOff, &ownsBo, &backingIdx);
     pthread_mutex_unlock(&_lock);
     if (!ok || !bo) return nil;
     PhxMTLAccelerationStructure *as =
@@ -5680,9 +6104,11 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
                                                      size:size];
     if (!as) {
         [self phxFreeRange:off size:charge];
+        if (backingIdx != 0u) [self phxReleaseBackingRef:backingIdx];
         if (ownsBo) phx_bo_free(_device ? _device->_dev : nullptr, bo);
         return nil;
     }
+    as->_heapBackingIdx = backingIdx;
     return as;
 }
 
@@ -5700,15 +6126,28 @@ bool phx_heap_alloc_locked(PhxMTLHeap *h,
         return nil;
     }
     pthread_mutex_lock(&_lock);
+    if (!_bo) {
+        pthread_mutex_unlock(&_lock);
+        return nil;
+    }
     if (offset + size > _usedSize) _usedSize = offset + size;
+    _placementLiveRefs++;
+    phx_bo_t *pbo = _bo;
     pthread_mutex_unlock(&_lock);
-    return [[PhxMTLAccelerationStructure alloc] initWithHeap:self
-                                                  heapOffset:offset
-                                                          bo:_bo
-                                                    boOffset:offset
-                                                   allocSize:0u
-                                                      ownsBo:NO
-                                                        size:size];
+    PhxMTLAccelerationStructure *as =
+        [[PhxMTLAccelerationStructure alloc] initWithHeap:self
+                                               heapOffset:offset
+                                                       bo:pbo
+                                                 boOffset:offset
+                                                allocSize:0u
+                                                   ownsBo:NO
+                                                     size:size];
+    if (!as) {
+        [self phxReleaseBackingRef:UINT32_MAX];
+        return nil;
+    }
+    as->_heapBackingIdx = UINT32_MAX;
+    return as;
 }
 
 - (nullable id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor
@@ -6531,6 +6970,10 @@ MTLAccelerationStructureSizes phx_rt_calc_sizes(MTLAccelerationStructureDescript
     if (_heap) {
         if (_heapAllocSize > 0u) {
             [_heap phxFreeRange:_heapOffset size:_heapAllocSize];
+        }
+        if (_heapBackingIdx != 0u) {
+            [_heap phxReleaseBackingRef:_heapBackingIdx];
+            _heapBackingIdx = 0u;
         }
         if (_ownsBo && _bo && _device) {
             phx_bo_free(_device->_dev, _bo);

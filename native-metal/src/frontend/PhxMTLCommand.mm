@@ -510,7 +510,7 @@ struct PhxExecCtx {
         const uint64_t pseq = slot->pending_seq.load(std::memory_order_acquire);
         if (pseq != 0u) {
             uint64_t retired = 0u;
-            int wrc = phx_wait_seq(dev, pseq, PHXN_WAIT_CAP_NS, &retired);
+            int wrc = phx_wait_seq(dev, pseq, 10000000000ull, &retired);
             if (wrc != 0) {
                 if (slot->ring_bo) {
                     [mtlDev phxQuarantineBo:slot->ring_bo];
@@ -561,7 +561,7 @@ struct PhxExecCtx {
                                       : (slot ? slot->pending_seq.load(std::memory_order_acquire) : 0u);
         if (seq == 0u) return 0;
         uint64_t retired = 0u;
-        int wrc = phx_wait_seq(dev, seq, PHXN_WAIT_CAP_NS, &retired);
+        int wrc = phx_wait_seq(dev, seq, 10000000000ull, &retired);
         if (wrc != 0) {
             quarantine_current_locked();
             return wrc;
@@ -586,7 +586,7 @@ struct PhxExecCtx {
             const uint64_t pseq = s->pending_seq.load(std::memory_order_acquire);
             if (pseq == 0u) continue;
             uint64_t retired = 0u;
-            int wrc = phx_wait_seq(dev, pseq, PHXN_WAIT_CAP_NS, &retired);
+            int wrc = phx_wait_seq(dev, pseq, 10000000000ull, &retired);
             if (wrc != 0) {
                 if (first_err == 0) first_err = wrc;
                 if (s->ring_bo) {
@@ -1225,6 +1225,12 @@ static inline uint64_t phx_buf_gpu_va(PhxMTLBuffer *buf, uint64_t offset)
 
 static inline uint8_t *phx_buf_cpu_ptr(PhxMTLBuffer *buf)
 {
+    if (!buf || !buf->_bo) {
+        return nullptr;
+    }
+    if (!buf->_bo->cpu_ptr && !buf->_hostPtr && buf->_device && buf->_device->_dev) {
+        (void)phx_bo_map_cpu(buf->_device->_dev, buf->_bo);
+    }
     void *base = buf->_bo->cpu_ptr ? buf->_bo->cpu_ptr : buf->_hostPtr;
     if (!base) {
         return nullptr;
@@ -1768,7 +1774,8 @@ static int phx_populate_gfx_res_table(PhxExecCtx &ctx,
                                       const NSUInteger fb_fetch_slices[8],
                                       uint8_t fb_fetch_mask,
                                       uint64_t *out_rtbl_va,
-                                      const phx_tess_info_t *tess_info = nullptr) {
+                                      const phx_tess_info_t *tess_info = nullptr,
+                                      const uint32_t compute_grid_threads[3] = nullptr) {
     void *rtbl_cpu = nullptr;
     uint64_t rtbl_va = 0u;
     int rc = ctx.alloc_ring(PHX_RES_TABLE_MIN_BYTES, 256u, &rtbl_cpu, &rtbl_va);
@@ -1853,6 +1860,10 @@ static int phx_populate_gfx_res_table(PhxExecCtx &ctx,
 
     if (tess_info) {
         memcpy(rtbl_b + PHX_RES_TABLE_TESS_INFO_OFF, tess_info, sizeof(*tess_info));
+    }
+
+    if (compute_grid_threads) {
+        memcpy(rtbl_b + PHX_RES_TABLE_COMPUTE_GRID_OFF, compute_grid_threads, 3u * sizeof(uint32_t));
     }
 
     *out_rtbl_va = phx_va_canonical(rtbl_va);
@@ -4327,6 +4338,11 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 d->_meshSkipped = YES;
                 continue;
             }
+            if (d->_meshGridDim.width > UINT32_MAX || d->_meshGridDim.height > UINT32_MAX ||
+                d->_meshGridDim.depth > UINT32_MAX) {
+                if (outErr) *outErr = @"object grid thread dimensions exceed 32-bit range";
+                return EINVAL;
+            }
             const uint64_t cgx = ((d->_meshGridDim.width  - 1ull) / otx) + 1ull;
             const uint64_t cgy = ((d->_meshGridDim.height - 1ull) / oty) + 1ull;
             const uint64_t cgz = ((d->_meshGridDim.depth  - 1ull) / otz) + 1ull;
@@ -4481,6 +4497,11 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
         objInfo.grid_out_va = phx_va_canonical(gridBo->gpu_va);
         objInfo.payload_stride = payloadStride;
 
+        const uint32_t objGridThreads[3] = {
+            static_cast<uint32_t>(d->_meshGridDim.width),
+            static_cast<uint32_t>(d->_meshGridDim.height),
+            static_cast<uint32_t>(d->_meshGridDim.depth),
+        };
         uint64_t objRtblVa = 0u;
         int rc = phx_populate_gfx_res_table(ctx,
                                             d->_objBuffers, d->_objTextures, d->_objSamplers,
@@ -4494,7 +4515,8 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                                             0u, 0u,
                                             nullptr, nullptr, nullptr, 0u,
                                             &objRtblVa,
-                                            reinterpret_cast<const phx_tess_info_t *>(&objInfo));
+                                            reinterpret_cast<const phx_tess_info_t *>(&objInfo),
+                                            d->_isMeshThreads ? objGridThreads : nullptr);
         if (rc != 0) {
             if (outErr) *outErr = @"failed to populate object shader resource table";
             return rc;
@@ -4610,6 +4632,8 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
     NSMutableSet<NSValue *> *batchSyncedKeys = [NSMutableSet set];
     NSMutableArray<PhxMTLTexture *> *batchSyncedPending = [NSMutableArray array];
 
+    const uint32_t computeIp = PHX_AMDGPU_HW_IP_GFX;
+
     auto flush_compute_ib = [&](bool sync) -> int {
         if (!ib_open) {
             return sync ? ctx.wait_pending_slot() : 0;
@@ -4630,9 +4654,9 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
             }
             if (frc == 0) {
                 if (sync) {
-                    frc = ctx.submit_and_wait(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb);
+                    frc = ctx.submit_and_wait(computeIp, ib_va, &cb);
                 } else {
-                    frc = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb, nullptr);
+                    frc = ctx.submit_async(computeIp, ib_va, &cb, nullptr);
                 }
             }
         } else if (sync) {
@@ -4796,6 +4820,11 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
         } else if (cmd->_isDispatchThreads) {
             if (cmd->_gridDim.width == 0u || cmd->_gridDim.height == 0u || cmd->_gridDim.depth == 0u) {
                 continue;
+            }
+            if (cmd->_gridDim.width > UINT32_MAX || cmd->_gridDim.height > UINT32_MAX ||
+                cmd->_gridDim.depth > UINT32_MAX) {
+                if (outErr) *outErr = @"compute grid thread dimensions overflow uint32";
+                return EINVAL;
             }
             /* Overflow-safe ceiling division: ((N - 1) / tg) + 1. */
             const uint64_t gx = ((static_cast<uint64_t>(cmd->_gridDim.width) - 1ull) / tgX) + 1ull;
@@ -5127,8 +5156,13 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
             ib_start_sec = phx_monotonic_sec();
         }
 
-        /* Unified resource table (+0 buf VA, +256 buf size, +512 Image SRDs, +1024 Sampler SRDs).
+        /* Unified resource table (+0 buf VA, +256 buf size, +512 Image SRDs, +1024 Sampler SRDs, +5600 gridThreads).
          * Every dispatch allocates a distinct offset from the 2 MiB ring BO. */
+        const uint32_t computeGridThreads[3] = {
+            static_cast<uint32_t>(cmd->_gridDim.width),
+            static_cast<uint32_t>(cmd->_gridDim.height),
+            static_cast<uint32_t>(cmd->_gridDim.depth),
+        };
         uint64_t ctbl_va = 0u;
         int rc = phx_populate_gfx_res_table(ctx,
                                             cmd->_buffers,
@@ -5143,7 +5177,9 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                                             /*write_attr_srd=*/false,
                                             0u, 0u,
                                             nullptr, nullptr, nullptr, 0u,
-                                            &ctbl_va);
+                                            &ctbl_va,
+                                            nullptr,
+                                            (!cmd->_isIndirect && cmd->_isDispatchThreads) ? computeGridThreads : nullptr);
         if (rc != 0) {
             if (outErr) *outErr = @"failed to populate compute resource table";
             return rc;
@@ -10347,12 +10383,13 @@ static int phx_bvh_build_tree_gpu(PhxMTLDevice *dev,
         return 0;
     }
 
-    /* Monotonic wait until signaledValue >= batch->_value (bounded by PHXN_WAIT_CAP_NS). */
+    /* Monotonic wait until signaledValue >= batch->_value (bounded by 10s). */
+    static constexpr uint64_t kEvWaitCapNs = 10000000000ull;
     const uint64_t start_ns = phx_monotonic_ns();
     auto make_step_rel = [&](struct timespec *out_rel) -> bool {
         const uint64_t elapsed = phx_monotonic_ns() - start_ns;
-        if (elapsed >= PHXN_WAIT_CAP_NS) return false;
-        const uint64_t rem = PHXN_WAIT_CAP_NS - elapsed;
+        if (elapsed >= kEvWaitCapNs) return false;
+        const uint64_t rem = kEvWaitCapNs - elapsed;
         const uint64_t step = std::min<uint64_t>(rem, 5000000ull);
         out_rel->tv_sec = static_cast<time_t>(step / 1000000000ull);
         out_rel->tv_nsec = static_cast<long>(step % 1000000000ull);
@@ -10627,7 +10664,7 @@ static void phx_collect_written_iosurfaces(NSArray *batchesToRun,
                             /* Mark scheduled before blocking on a cross-CB fence wait to avoid deadlocks. */
                             mark_scheduled_once();
                             rc = [fb->_fence phxWaitForGenerationAtLeast:fb->_waitGen
-                                                               timeoutNS:PHXN_WAIT_CAP_NS];
+                                                               timeoutNS:10000000000ull];
                             if (rc != 0 && !errMsg) {
                                 errMsg = (rc == ECANCELED)
                                              ? @"PhxMTLFence update was aborted or failed"
@@ -10783,7 +10820,7 @@ static void phx_collect_written_iosurfaces(NSArray *batchesToRun,
                     if (async_seq != 0u) {
                         uint64_t retired = 0u;
                         int wrc = phx_wait_seq(self->_device->_dev, async_seq,
-                                               PHXN_WAIT_CAP_NS, &retired);
+                                               10000000000ull, &retired);
                         if (wrc == 0) {
                             uint64_t expected = async_seq;
                             self->_device->_submitSlots[async_slot].pending_seq.compare_exchange_strong(

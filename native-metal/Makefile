@@ -109,6 +109,11 @@ $(BUILD_DIR)/test_m9_features: tests/test_m9_features.mm | $(BUILD_DIR)
 
 test-m9: $(BUILD_DIR)/test_m9_features
 
+$(BUILD_DIR)/test_m10a_unified_memory: tests/test_m10a_unified_memory.mm | $(BUILD_DIR)
+	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
+
+test-m10a: $(BUILD_DIR)/test_m10a_unified_memory
+
 $(BUILD_DIR)/test_coreimage_kernels: tests/test_coreimage_kernels.mm | $(BUILD_DIR)
 	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -framework CoreImage -framework CoreGraphics -o $@
 

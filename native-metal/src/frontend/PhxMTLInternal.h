@@ -508,6 +508,15 @@ struct phx_submit_slot_t {
     uint64_t _nextResId;
     uint64_t _registryID;
     uint32_t _maxThreadsPerTG;
+    uint64_t _physRamBytes;
+    uint64_t _recommendedMaxWorkingSetSize;
+    NSUInteger _maxBufferLength;
+    dispatch_source_t _memPressureSrc;
+    pthread_mutex_t _volatileLock;
+    bool _volatileLockInit;
+    NSHashTable<id> *_volatileResources;
+    std::atomic<uint64_t> _purgedBytesTotal;
+    std::atomic<uint32_t> _memPressureEvents;
     NSMapTable<NSNumber *, id> *_handleRegistry;
     phx_bo_t *_sparseZeroBo;
 }
@@ -523,6 +532,10 @@ struct phx_submit_slot_t {
 - (void)phxDrainIOSurfaceCache;
 - (uint32_t)phxReclaimIdleSlabs;
 - (void)phxDrainCachesForBoPressure;
+- (void)phxRegisterVolatileResource:(id)res;
+- (void)phxUnregisterVolatileResource:(id)res;
+- (uint64_t)phxPurgeVolatileResourcesTargetBytes:(uint64_t)targetBytes;
+- (uint64_t)phxHandleMemoryPressureFlags:(unsigned long)flags;
 - (void)phxReapObjectsAsync:(NSArray *)objs;
 - (void)phxAsyncFreeBo:(phx_bo_t *)bo holdIOSurface:(IOSurfaceRef)surf;
 - (void)phxAsyncFreeIOSurfaceBosHost:(phx_bo_t *)hostBo
@@ -554,6 +567,7 @@ struct phx_submit_slot_t {
     NSUInteger _heapOffset;
     NSUInteger _boOffset;
     NSUInteger _heapAllocSize;
+    uint32_t _heapBackingIdx;
     BOOL _ownsBo;
     BOOL _aliasable;
     BOOL _isShareable;
@@ -571,6 +585,15 @@ struct phx_submit_slot_t {
                        hostPtr:(void *)hostPtr
                       zeroCopy:(BOOL)zeroCopy
                    deallocator:(void (^)(void *, NSUInteger))deallocator;
+- (instancetype)initWithDevice:(PhxMTLDevice *)device
+                            bo:(phx_bo_t *)bo
+                      boOffset:(NSUInteger)boOffset
+                        length:(NSUInteger)length
+                       options:(MTLResourceOptions)options
+                       hostPtr:(void *)hostPtr
+                      zeroCopy:(BOOL)zeroCopy
+                   deallocator:(void (^)(void *, NSUInteger))deallocator;
+- (uint64_t)phxPurgeIfVolatile;
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                      slabAlloc:(const phx_slab_alloc_t *)slabAlloc
                         length:(NSUInteger)length
@@ -663,6 +686,7 @@ typedef struct PhxSparseTileEntry {
     NSUInteger _heapOffset;
     NSUInteger _boOffset;
     NSUInteger _heapAllocSize;
+    uint32_t _heapBackingIdx;
     BOOL _ownsBo;
     BOOL _aliasable;
     BOOL _isShareable;
@@ -755,6 +779,7 @@ typedef struct PhxSparseTileEntry {
 - (void)phxSyncToIOSurface;
 - (void)phxSyncFromParentBuffer;
 - (void)phxSyncToParentBuffer;
+- (uint64_t)phxPurgeIfVolatile;
 @end
 
 #ifdef __cplusplus
@@ -907,6 +932,8 @@ typedef struct PhxHeapRange {
 typedef struct PhxHeapBacking {
     phx_bo_t *bo;
     NSUInteger base;
+    NSUInteger end;
+    uint32_t liveRefs;
 } PhxHeapBacking;
 
 @interface PhxMTLHeap : NSObject <MTLHeap> {
@@ -916,6 +943,7 @@ typedef struct PhxHeapBacking {
     NSUInteger _size;
     NSUInteger _usedSize;
     NSUInteger _allocatedBytes;
+    uint32_t _placementLiveRefs;
     PhxHeapRange *_freeRanges;
     uint32_t _freeCount;
     uint32_t _freeCap;
@@ -940,6 +968,9 @@ typedef struct PhxHeapBacking {
 - (instancetype)initWithDevice:(PhxMTLDevice *)device
                     descriptor:(MTLHeapDescriptor *)desc;
 - (void)phxFreeRange:(NSUInteger)offset size:(NSUInteger)size;
+- (void)phxReleaseBackingRef:(uint32_t)backingIdx;
+- (uint64_t)phxReclaimUnusedBackings;
+- (uint64_t)phxPurgeIfVolatile;
 - (uint32_t)phxAllocSparseTile;
 - (void)phxFreeSparseTile:(uint32_t)tileIdx;
 @end
@@ -1382,6 +1413,7 @@ id phx_build_render_reflection_with_fns(MTLRenderPipelineDescriptor *desc,
     PhxMTLHeap *_heap;
     NSUInteger _heapOffset;
     NSUInteger _heapAllocSize;
+    uint32_t _heapBackingIdx;
     BOOL _ownsBo;
     uint64_t _resId;
     uint64_t _allocTimeoutGen;

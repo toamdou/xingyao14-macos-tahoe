@@ -427,6 +427,29 @@ final class VcnMonitor {
 final class StaleDriverScanner {
     private var lastScanTime: Double = 0
     private var cachedStale: [String] = []
+    private var cachedGcFaultValid: Bool = false
+    private var cachedGcHasFault: Bool = false
+    private var cachedGcFaultHex: String = "0x0"
+
+    func readGcFault(gfxoffState: Int, force: Bool) -> (hasFault: Bool, hex: String) {
+        // Avoid waking GPU out of GFXOFF every 2s via PhxBringup::gcFaultStat() GfxGuard on Build <=73.
+        if !force && cachedGcFaultValid && gfxoffState == 1 {
+            return (cachedGcHasFault, cachedGcFaultHex)
+        }
+        if let gcStat = sysctlString("debug.phx_gcfault_stat"),
+           let fHex = extractHexAfter(gcStat, prefix: "STATUS ") {
+            let stripped = fHex.lowercased().hasPrefix("0x") ? String(fHex.dropFirst(2)) : fHex
+            if let cleanVal = UInt64(stripped, radix: 16) {
+                cachedGcHasFault = (cleanVal != 0)
+                cachedGcFaultHex = cleanVal == 0 ? "0x0" : fHex
+            } else {
+                cachedGcHasFault = true
+                cachedGcFaultHex = fHex
+            }
+            cachedGcFaultValid = true
+        }
+        return (cachedGcHasFault, cachedGcFaultHex)
+    }
 
     func scan(force: Bool) -> [String] {
         let now = Date().timeIntervalSinceReferenceDate
@@ -593,23 +616,15 @@ func collectTelemetry(vcnMonitor: VcnMonitor, staleScanner: StaleDriverScanner, 
     } else {
         t.hangKills = sysctlInt("debug.phx_hang_kills") ?? 0
     }
-    if let gcStat = sysctlString("debug.phx_gcfault_stat"),
-       let fHex = extractHexAfter(gcStat, prefix: "STATUS ") {
-        let stripped = fHex.lowercased().hasPrefix("0x") ? String(fHex.dropFirst(2)) : fHex
-        if let cleanVal = UInt64(stripped, radix: 16) {
-            t.gcHasFault = (cleanVal != 0)
-            t.gcFaultHex = cleanVal == 0 ? "0x0" : fHex
-        } else {
-            t.gcHasFault = true
-            t.gcFaultHex = fHex
-        }
-    }
+    t.gfxoffEnabled = sysctlInt("debug.phx_pm_gfxoff") ?? 0
+    t.gfxoffState = sysctlInt("debug.phx_pm_gfxoff_state") ?? 0
+    let gcFault = staleScanner.readGcFault(gfxoffState: t.gfxoffState, force: forceStaleScan)
+    t.gcHasFault = gcFault.hasFault
+    t.gcFaultHex = gcFault.hex
     if let vmDiag = sysctlString("debug.phx_vm_diag") {
         t.vmNoMem = extractIntAfter(vmDiag, prefix: "bo_nomem=") ?? 0
         t.vmNoRes = extractIntAfter(vmDiag, prefix: "bo_nores=") ?? 0
     }
-    t.gfxoffEnabled = sysctlInt("debug.phx_pm_gfxoff") ?? 0
-    t.gfxoffState = sysctlInt("debug.phx_pm_gfxoff_state") ?? 0
     t.gfxAllows = sysctlInt("debug.phx_pm_gfx_allows") ?? 0
     t.gfxWakes = sysctlInt("debug.phx_pm_gfx_wakes") ?? 0
     t.cgState = sysctlInt("debug.phx_pm_cg_state") ?? 0

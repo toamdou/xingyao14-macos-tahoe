@@ -4,9 +4,11 @@
 #include "phx_metal/phx_transport.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -30,6 +32,8 @@ struct phx_dev {
     uint32_t vmid;
     phx_va_alloc_t low_va;
     phx_va_alloc_t high_va;
+    pthread_mutex_t map_lock;
+    bool map_lock_init;
     _Atomic uint64_t live_bo_bytes;
 };
 
@@ -303,6 +307,12 @@ int phx_dev_open(phx_dev_t **out) {
         return EINVAL;
     }
 
+    if (pthread_mutex_init(&dev->map_lock, NULL) != 0) {
+        phx_dev_close(dev);
+        return ENOMEM;
+    }
+    dev->map_lock_init = true;
+
     *out = dev;
     return 0;
 }
@@ -337,6 +347,11 @@ void phx_dev_close(phx_dev_t *dev) {
         }
         IOServiceClose(dev->conn);
         dev->conn = IO_OBJECT_NULL;
+    }
+
+    if (dev->map_lock_init) {
+        pthread_mutex_destroy(&dev->map_lock);
+        dev->map_lock_init = false;
     }
 
     free(dev);
@@ -510,6 +525,39 @@ int phx_bo_import_host(phx_dev_t *dev, void *host_ptr, uint64_t size,
 
     atomic_fetch_add_explicit(&dev->live_bo_bytes, bo->size, memory_order_relaxed);
     *out_bo = bo;
+    return 0;
+}
+
+int phx_bo_map_cpu(phx_dev_t *dev, phx_bo_t *bo) {
+    if (!dev || dev->conn == IO_OBJECT_NULL || !bo || bo->handle == 0u) {
+        return EINVAL;
+    }
+    if (__atomic_load_n(&bo->cpu_ptr, __ATOMIC_ACQUIRE) != NULL || bo->is_host_import) {
+        return 0;
+    }
+    if (!dev->map_lock_init) {
+        return EINVAL;
+    }
+    pthread_mutex_lock(&dev->map_lock);
+    if (__atomic_load_n(&bo->cpu_ptr, __ATOMIC_ACQUIRE) != NULL || bo->is_host_import) {
+        pthread_mutex_unlock(&dev->map_lock);
+        return 0;
+    }
+    mach_vm_address_t cpu_addr = 0;
+    mach_vm_size_t map_len = 0;
+    kern_return_t kr = IOConnectMapMemory64(dev->conn, bo->handle, mach_task_self(),
+                                            &cpu_addr, &map_len, kIOMapAnywhere);
+    if (kr != KERN_SUCCESS || map_len < bo->size || cpu_addr == 0) {
+        if (kr == KERN_SUCCESS && cpu_addr != 0) {
+            (void)IOConnectUnmapMemory64(dev->conn, bo->handle, mach_task_self(), cpu_addr);
+        }
+        pthread_mutex_unlock(&dev->map_lock);
+        return (kr != KERN_SUCCESS) ? iokit_to_errno(kr) : EPROTO;
+    }
+    bo->cpu_len = (uint64_t)map_len;
+    bo->is_cpu_mapped = true;
+    __atomic_store_n(&bo->cpu_ptr, (void *)(uintptr_t)cpu_addr, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&dev->map_lock);
     return 0;
 }
 
@@ -696,21 +744,43 @@ int phx_wait_seq(phx_dev_t *dev, uint64_t seq, uint64_t timeout_ns, uint64_t *ou
         return EINVAL;
     }
 
-    uint64_t sin[3] = { seq, timeout_ns, 0ull };
-    uint64_t sout[3] = { 0 };
-    uint32_t sout_cnt = 3;
-    kern_return_t kr = IOConnectCallMethod(dev->conn, PHXN_SEL_WAITSEQ, sin, 3,
-                                           NULL, 0, sout, &sout_cnt, NULL, NULL);
-    if (kr != KERN_SUCCESS) {
-        return iokit_to_errno(kr);
+    const uint64_t start_ns = (timeout_ns > PHXN_WAIT_CAP_NS)
+                                  ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                                  : 0ull;
+    for (;;) {
+        uint64_t slice = timeout_ns;
+        if (timeout_ns > PHXN_WAIT_CAP_NS) {
+            const uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            const uint64_t elapsed = (now_ns >= start_ns) ? (now_ns - start_ns) : 0ull;
+            const uint64_t rem = (elapsed < timeout_ns) ? (timeout_ns - elapsed) : 0ull;
+            slice = (rem > PHXN_WAIT_CAP_NS) ? PHXN_WAIT_CAP_NS : rem;
+        }
+
+        uint64_t sin[3] = { seq, slice, 0ull };
+        uint64_t sout[3] = { 0 };
+        uint32_t sout_cnt = 3;
+        kern_return_t kr = IOConnectCallMethod(dev->conn, PHXN_SEL_WAITSEQ, sin, 3,
+                                               NULL, 0, sout, &sout_cnt, NULL, NULL);
+        if (kr != KERN_SUCCESS) {
+            return iokit_to_errno(kr);
+        }
+        if (sout_cnt != 3) {
+            return EPROTO;
+        }
+        if (out_retired) {
+            *out_retired = sout[1];
+        }
+        if (sout[0] == 0ull) {
+            return 0;
+        }
+        if (timeout_ns <= PHXN_WAIT_CAP_NS) {
+            return ETIMEDOUT;
+        }
+        const uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now_ns >= start_ns && (now_ns - start_ns) >= timeout_ns) {
+            return ETIMEDOUT;
+        }
     }
-    if (sout_cnt != 3) {
-        return EPROTO;
-    }
-    if (out_retired) {
-        *out_retired = sout[1];
-    }
-    return sout[0] != 0ull ? ETIMEDOUT : 0;
 }
 
 int phx_surf_gpu_mark(phx_dev_t *dev, uint32_t surface_id, bool pending, uint32_t *out_status) {

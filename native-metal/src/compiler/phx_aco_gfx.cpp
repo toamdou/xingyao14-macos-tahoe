@@ -71,7 +71,7 @@ extern pthread_mutex_t gPhxMesaCompilerMutex;
 
 namespace {
 
-constexpr const char *kGfxCompilerRev = "phx-aco-gfx-mesa-85fda3b3-gfx1103-v33";
+constexpr const char *kGfxCompilerRev = "phx-aco-gfx-mesa-85fda3b3-gfx1103-v35";
 
 /* Authoritative Phoenix (GFX11.0.3 / CHIP_GFX1103_R1) limits. */
 constexpr uint32_t kMaxVgprs          = 256u;
@@ -422,17 +422,28 @@ void encode_air_inline_sampler_srd(const NmAirInlineSamplerInfo &si, uint32_t sr
 }
 
 nir_def *load_samp_srd(nir_builder *b, ResLowerState *st, uint32_t samp_slot, nir_def *dyn_off) {
+    nir_def *table_va = load_res_table_va(b, st);
     if (dyn_off == nullptr && samp_slot >= 16u && samp_slot < 32u) {
-        nir_def *table_va = load_res_table_va(b, st);
         nir_def *off = nir_imm_int64(b, static_cast<uint64_t>(PHX_RES_TABLE_INLINE_SAMP_SRD_OFF) +
                                             static_cast<uint64_t>(samp_slot - 16u) * 16ull);
         nir_def *addr = nir_iadd(b, table_va, off);
         return load_global_const_desc(b, addr, 4u, 16u);
     }
     nir_def *slot = nir_imm_int(b, samp_slot);
-    if (dyn_off) slot = nir_iadd(b, slot, dyn_off);
+    if (dyn_off) {
+        slot = nir_iadd(b, slot, dyn_off);
+        nir_def *slot_u32 = (slot->bit_size == 32u) ? slot : nir_u2u32(b, slot);
+        nir_def *is_inline = nir_uge_imm(b, slot_u32, 16u);
+        nir_def *bound_idx = nir_umin(b, slot_u32, nir_imm_int(b, PHX_GFX_MAX_SAMP_SLOTS - 1u));
+        nir_def *inline_idx = nir_umin(b, nir_iadd_imm(b, slot_u32, -16), nir_imm_int(b, 15u));
+        nir_def *bound_off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, bound_idx), 4),
+                                          PHX_RES_TABLE_SAMP_SRD_OFF);
+        nir_def *inline_off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, inline_idx), 4),
+                                           PHX_RES_TABLE_INLINE_SAMP_SRD_OFF);
+        nir_def *off = nir_bcsel(b, is_inline, inline_off, bound_off);
+        return load_global_const_desc(b, nir_iadd(b, table_va, off), 4u, 16u);
+    }
     nir_def *slot_u32 = sanitize_slot(b, st, slot, PHX_GFX_MAX_SAMP_SLOTS, "sampler");
-    nir_def *table_va = load_res_table_va(b, st);
     nir_def *off = nir_iadd_imm(b, nir_ishl_imm(b, nir_u2u64(b, slot_u32), 4),
                                 PHX_RES_TABLE_SAMP_SRD_OFF);
     nir_def *addr = nir_iadd(b, table_va, off);
@@ -579,7 +590,8 @@ bool lower_metal_buf_io_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data
         nir_instr_remove(&intr->instr);
         return true;
     case nir_intrinsic_load_base_workgroup_id:
-        nir_def_rewrite_uses(&intr->def, nir_imm_zero(b, intr->def.num_components, 32u));
+    case nir_intrinsic_load_global_size:
+        nir_def_rewrite_uses(&intr->def, nir_imm_zero(b, intr->def.num_components, intr->def.bit_size));
         nir_instr_remove(&intr->instr);
         return true;
     case nir_intrinsic_load_num_vertices_per_primitive_amd:
@@ -899,6 +911,7 @@ bool lower_gfx_tex_descriptors_cb(nir_builder *b, nir_instr *instr, void *data) 
         }
         if (tex_off_idx >= 0) {
             nir_tex_instr_remove_src(tex, static_cast<unsigned>(tex_off_idx));
+            tex->texture_non_uniform = true;
         }
         nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, srd);
         changed = true;
@@ -919,6 +932,7 @@ bool lower_gfx_tex_descriptors_cb(nir_builder *b, nir_instr *instr, void *data) 
             nir_def *srd = load_samp_srd(b, st, tex->sampler_index, dyn_off);
             if (samp_off_idx >= 0) {
                 nir_tex_instr_remove_src(tex, static_cast<unsigned>(samp_off_idx));
+                tex->sampler_non_uniform = true;
             }
             nir_tex_instr_add_src(tex, nir_tex_src_sampler_handle, srd);
             changed = true;
@@ -1863,6 +1877,7 @@ bool check_nir_supported_gfx_post_lower(nir_shader *nir, bool is_vs, std::string
                 case nir_intrinsic_copy_deref:
                 case nir_intrinsic_load_base_vertex:
                 case nir_intrinsic_load_base_workgroup_id:
+                case nir_intrinsic_load_global_size:
                 case nir_intrinsic_load_sample_pos:
                 case nir_intrinsic_load_color0_amd:
                 case nir_intrinsic_load_color1_amd:

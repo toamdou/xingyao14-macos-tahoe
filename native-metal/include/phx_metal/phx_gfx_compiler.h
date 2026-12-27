@@ -54,6 +54,7 @@ extern "C" {
 #define PHX_RES_TABLE_FBFETCH_SRD_OFF      5184u  /*   8 * 32B =  256B (32B aligned) */
 #define PHX_RES_TABLE_VTX_STRIDE_OFF       5440u  /*  32 * 4B  =  128B */
 #define PHX_RES_TABLE_TESS_INFO_OFF        5568u  /*  M9C tess info: u64 vtxVA, u64 cpIdxVA, u32 numCP, u32 cpIdxType */
+#define PHX_RES_TABLE_COMPUTE_GRID_OFF     5600u  /*  Compute/Object dispatchThreads: u32 gridThreads[3], u32 pad (0 on uniform) */
 #define PHX_RES_TABLE_MIN_BYTES            5632u
 
 typedef enum phx_vertex_format {
