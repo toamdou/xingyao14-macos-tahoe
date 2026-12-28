@@ -2,22 +2,31 @@
 """Fast local pre-push & pre-deploy hard gate for nullarc-wujie14.
 
 Inspired by UniXNU/UniXNU-fuxi's scripts/pre-push-check.py:
-  1. All scripts/**/*.sh: bash -n syntax check + zero unbraced $VAR adjacent to non-ASCII/CJK chars
+  1. porting.toml & evidence/ integrity: validates all subsystem paths, evidence files,
+     and codesign on staged kext/bundle artifacts.
+  2. OpenCore config.sanitized.plist structural invariants:
+     - plutil/plistlib clean parse & SMBIOS redaction (zero real serials/UUIDs/ROM)
+     - SSDT-CPUR.aml disabled; IntelBTPatcher.kext disabled
+     - revpatch=sbvmm (NEVER revpatch=cpuname)
+     - VoodooInput.kext ordered BEFORE VoodooI2C.kext and VoodooI2CHID.kext
+  3. All scripts/**/*.sh: bash -n syntax check + zero unbraced $VAR adjacent to non-ASCII/CJK chars
      (prevents macOS Bash 3.2 `set -u` unbound variable crashes on CJK punctuation).
-  2. All scripts/**/*.py: py_compile syntax check.
-  3. Host C/C++ ASan+UBSan unit tests (`make -C native-metal test-unit test-air-parse`) — zero skipped failures.
-  4. Bundle hygiene (native-metal/build & scripts/macos/build-out/native-metal):
+  4. All scripts/**/*.py: py_compile syntax check.
+  5. Host C/C++ ASan+UBSan unit tests (`make -C native-metal test-unit test-air-parse`) — zero skipped failures.
+  6. Bundle hygiene (native-metal/build & scripts/macos/build-out/native-metal):
      - x86_64 architecture + LC_BUILD_VERSION minos 15.0 (NEVER 27.*)
      - ZERO Vulkan / RADV / LLVM / translator linkage (otool -L)
      - Exact exported ObjC principal class symbols (nm -gU)
      - codesign --verify --strict
      - Staged build-out UUID matches native-metal/build UUID
-  5. Optional --hw mode: runs live hardware stress & release gates directly against staged bundle
+  7. Optional --hw mode: runs live hardware stress & release gates directly against staged bundle
      (test_minimize_stress in PWS + no-PWS modes, M9, M10A, M10B, verify_native_metal_release.sh --full --staged).
 """
 import argparse
+import json
 import os
 from pathlib import Path
+import plistlib
 import py_compile
 import re
 import subprocess
@@ -54,8 +63,122 @@ def run_cmd(cmd, cwd=None, env=None, capture=True) -> str:
     return res.stdout if capture else ""
 
 
+def check_porting_record() -> None:
+    step("1. porting.toml & evidence/ integrity (UniXNU-fuxi style)")
+    porting = REPO_ROOT / "porting.toml"
+    if not porting.is_file():
+        raise GateFailure("Missing porting.toml at repo root")
+    text = porting.read_text(encoding="utf-8")
+    if "schema_version = 1" not in text:
+        raise GateFailure("porting.toml missing schema_version = 1")
+    areas = re.findall(r'^id\s*=\s*"([^"]+)"', text, flags=re.M)
+    required_areas = {
+        "metal-driver", "kernel-gpuvm", "display-dcn",
+        "vcn-codecs", "s0i3-sleep", "power-cppc", "efi-peripherals",
+    }
+    missing_areas = required_areas - set(areas)
+    if missing_areas:
+        raise GateFailure(f"porting.toml missing required areas: {sorted(missing_areas)}")
+
+    # Verify all quoted paths in paths=[...], staged_bundle="...", and reference="..."
+    path_refs = []
+    for block in re.findall(r'paths\s*=\s*\[(.*?)\]', text, flags=re.S):
+        path_refs.extend(re.findall(r'"([^"]+)"', block))
+    staged_bundles = re.findall(r'^staged_bundle\s*=\s*"([^"]+)"', text, flags=re.M)
+    ev_refs = re.findall(r'^reference\s*=\s*"([^"]+)"', text, flags=re.M)
+
+    for rel in path_refs + staged_bundles + ev_refs:
+        full = REPO_ROOT / rel
+        if not full.exists():
+            raise GateFailure(f"porting.toml references missing path: {rel}")
+
+    for rel in staged_bundles:
+        run_cmd(["codesign", "--verify", "--strict", REPO_ROOT / rel])
+
+    ev_dir = REPO_ROOT / "evidence"
+    ev_json_count = 0
+    if ev_dir.is_dir():
+        for jf in sorted(ev_dir.glob("*.json")):
+            try:
+                json.loads(jf.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise GateFailure(f"Invalid JSON in {jf.relative_to(REPO_ROOT)}: {exc}") from exc
+            ev_json_count += 1
+    if ev_json_count == 0:
+        raise GateFailure("evidence/ must contain at least one verified JSON snapshot")
+    print(
+        f"  [PASS] porting.toml ({len(areas)} areas, {len(path_refs)} paths, "
+        f"{len(staged_bundles)} signed bundles) & {ev_json_count} evidence JSON file(s)"
+    )
+
+
+def check_efi_invariants() -> None:
+    step("2. OpenCore config.sanitized.plist structural & safety invariants")
+    cfg_path = REPO_ROOT / "scripts" / "macos" / "custom-efi" / "config.sanitized.plist"
+    if not cfg_path.is_file():
+        raise GateFailure(f"Missing {cfg_path}")
+    run_cmd(["plutil", "-lint", cfg_path])
+    cfg = plistlib.loads(cfg_path.read_bytes())
+
+    # ACPI invariants
+    for a in cfg.get("ACPI", {}).get("Add", []):
+        if a.get("Path") == "SSDT-CPUR.aml" and a.get("Enabled"):
+            raise GateFailure("SSDT-CPUR.aml MUST remain Enabled=False on Phoenix 7840HS")
+
+    # Kernel kext ordering & safety invariants
+    kexts = cfg.get("Kernel", {}).get("Add", [])
+    idx_voodoo_in = None
+    idx_voodoo_i2c = None
+    idx_voodoo_hid = None
+    for i, k in enumerate(kexts):
+        bp = k.get("BundlePath", "")
+        en = bool(k.get("Enabled"))
+        if bp == "IntelBTPatcher.kext" and en:
+            raise GateFailure("IntelBTPatcher.kext MUST remain Enabled=False (conflicts with BTLEAdvFixup/BlueToolFixup)")
+        if bp == "VoodooI2C.kext/Contents/PlugIns/VoodooInput.kext" and en:
+            idx_voodoo_in = i
+        elif bp == "VoodooI2C.kext" and en:
+            idx_voodoo_i2c = i
+        elif bp == "VoodooI2CHID.kext" and en:
+            idx_voodoo_hid = i
+
+    if idx_voodoo_in is None or idx_voodoo_i2c is None or idx_voodoo_hid is None:
+        raise GateFailure(
+            f"Missing enabled VoodooI2C stack entries: in={idx_voodoo_in} i2c={idx_voodoo_i2c} hid={idx_voodoo_hid}"
+        )
+    if not (idx_voodoo_in < idx_voodoo_i2c < idx_voodoo_hid):
+        raise GateFailure(
+            f"VoodooInput.kext (#{idx_voodoo_in}) MUST precede VoodooI2C.kext (#{idx_voodoo_i2c}) "
+            f"and VoodooI2CHID.kext (#{idx_voodoo_hid})"
+        )
+
+    # boot-args invariants
+    nv = cfg.get("NVRAM", {}).get("Add", {}).get("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
+    boot_args = nv.get("boot-args", "")
+    if "revpatch=sbvmm" not in boot_args:
+        raise GateFailure("config.sanitized.plist boot-args missing revpatch=sbvmm")
+    if "revpatch=cpuname" in boot_args:
+        raise GateFailure("config.sanitized.plist boot-args MUST NOT contain revpatch=cpuname (Tahoe SIGBUS)")
+
+    # SMBIOS redaction invariants
+    generic = cfg.get("PlatformInfo", {}).get("Generic", {})
+    if generic.get("MLB") != "REDACTED-MLB-17CHARS":
+        raise GateFailure("config.sanitized.plist MLB is not redacted")
+    if not str(generic.get("SystemSerialNumber", "")).startswith("REDACTED-"):
+        raise GateFailure("config.sanitized.plist SystemSerialNumber is not redacted")
+    if generic.get("SystemUUID") != "00000000-0000-0000-0000-000000000000":
+        raise GateFailure("config.sanitized.plist SystemUUID is not zero-redacted")
+    if generic.get("ROM") != b"\x00\x00\x00\x00\x00\x00":
+        raise GateFailure("config.sanitized.plist ROM is not zero-redacted")
+
+    print(
+        f"  [PASS] config.sanitized.plist (VoodooInput #{idx_voodoo_in} < VoodooI2C #{idx_voodoo_i2c} < "
+        f"VoodooI2CHID #{idx_voodoo_hid}, SSDT-CPUR=off, IntelBTPatcher=off, revpatch=sbvmm, SMBIOS redacted)"
+    )
+
+
 def check_shell_scripts() -> None:
-    step("1. Shell scripts: bash -n syntax + zero unbraced $VAR adjacent to non-ASCII/CJK")
+    step("3. Shell scripts: bash -n syntax + zero unbraced $VAR adjacent to non-ASCII/CJK")
     sh_files = sorted(
         p for p in (REPO_ROOT / "scripts").rglob("*.sh")
         if "build-out" not in p.parts
@@ -81,7 +204,7 @@ def check_shell_scripts() -> None:
 
 
 def check_python_scripts() -> None:
-    step("2. Python scripts: py_compile syntax check")
+    step("4. Python scripts: py_compile syntax check")
     py_files = sorted(
         p for p in (REPO_ROOT / "scripts").rglob("*.py")
         if "build-out" not in p.parts
@@ -95,7 +218,7 @@ def check_python_scripts() -> None:
 
 
 def check_unit_tests() -> None:
-    step("3. Host C/C++ ASan+UBSan unit tests (test-unit + test-air-parse)")
+    step("5. Host C/C++ ASan+UBSan unit tests (test-unit + test-air-parse)")
     run_cmd(["make", "-C", NM_DIR, "-j8", "test-unit", "test-air-parse"])
     print("  [PASS] test_va_alloc, test_pm4_unit, test_gfx_pm4_unit, test_planner_unit, test_slab_unit, test_air_parse")
 
@@ -145,7 +268,7 @@ def _verify_one_bundle(bundle: Path, expected_cls: str, expected_exe: str) -> st
 
 
 def check_bundles() -> None:
-    step("4. Metal bundle hygiene (minos 15.0, x86_64, zero-Vulkan, symbols, codesign, UUID sync)")
+    step("6. Metal bundle hygiene (minos 15.0, x86_64, zero-Vulkan, symbols, codesign, UUID sync)")
     build_nv = NM_DIR / "build" / "NVMTLDriver.bundle"
     build_phx = NM_DIR / "build" / "PhxNativeMTLDriver.bundle"
     stage_nv = REPO_ROOT / "scripts" / "macos" / "build-out" / "native-metal" / "NVMTLDriver.bundle"
@@ -163,9 +286,9 @@ def check_bundles() -> None:
 
 
 def check_hw_gates() -> None:
-    step("5. Live hardware stress & 4-gate staged release verification")
+    step("7. Live hardware stress & 4-gate staged release verification")
     staged = NM_DIR / "build" / "PhxNativeMTLDriver.bundle"
-    run_cmd(["make", "-C", NM_DIR, "-j8", "test-minimize-stress", "test-m9", "test-m10a", "test-m10b"])
+    run_cmd(["make", "-C", NM_DIR, "-j8", "test-minimize-stress", "test-m9", "test-m10a", "test-m10b", "test-m11a", "test-m11b"])
 
     for no_pws in ("0", "1"):
         env = dict(os.environ)
@@ -179,6 +302,8 @@ def check_hw_gates() -> None:
         ("M9 Features", "test_m9_features"),
         ("M10A Unified Memory", "test_m10a_unified_memory"),
         ("M10B Cache & RT IFT", "test_m10b_cache_and_rt_ift"),
+        ("M11A MPS SDPA/BF16/Math", "test_m11a_mps_sdpa"),
+        ("M11B RDNA 3 WMMA GEMM", "test_m11b_wmma_gemm"),
     ]:
         run_cmd([NM_DIR / "build" / bin_name, staged])
         print(f"  [PASS] {name}")
@@ -193,6 +318,8 @@ def main() -> int:
     parser.add_argument("--hw", action="store_true", help="Also run live GPU stress and 4-gate staged verification")
     args = parser.parse_args()
     try:
+        check_porting_record()
+        check_efi_invariants()
         check_shell_scripts()
         check_python_scripts()
         check_unit_tests()

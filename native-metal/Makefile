@@ -119,6 +119,16 @@ $(BUILD_DIR)/test_m10b_cache_and_rt_ift: tests/test_m10b_cache_and_rt_ift.mm | $
 
 test-m10b: $(BUILD_DIR)/test_m10b_cache_and_rt_ift
 
+$(BUILD_DIR)/test_m11a_mps_sdpa: tests/test_m11a_mps_sdpa.mm | $(BUILD_DIR)
+	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
+
+test-m11a: $(BUILD_DIR)/test_m11a_mps_sdpa
+
+$(BUILD_DIR)/test_m11b_wmma_gemm: tests/test_m11b_wmma_gemm.mm | $(BUILD_DIR)
+	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
+
+test-m11b: $(BUILD_DIR)/test_m11b_wmma_gemm
+
 $(BUILD_DIR)/test_coreimage_kernels: tests/test_coreimage_kernels.mm | $(BUILD_DIR)
 	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -framework CoreImage -framework CoreGraphics -o $@
 

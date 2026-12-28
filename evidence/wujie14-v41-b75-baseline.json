@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-27T17:03:00-08:00",
+  "host": "MECHREVO WUJIE 14 (Ryzen 7 7840HS / Radeon 780M 1002:15bf / 16 GiB RAM / 512 MiB UMA)",
+  "os": "macOS Tahoe 26.7.3 (25G342) x86_64",
+  "power_source": "battery (ExternalConnected=No, Voltage=12245mV, SoC=83%)",
+  "live_stack": {
+    "PhxBringup": { "build": 75, "uuid": "6C2E2A9A-48E1-3810-9D41-545F77969150" },
+    "PhxAccel": { "version": "0.1", "uuid": "F4B031B3-E1EA-3C0F-B1E5-67697758697D" },
+    "PhxS0ix": { "version": "21.5.0", "uuid": "6EF7C702-214F-3F7E-8DC8-118771B0A3E7" },
+    "PhxCPPC": { "version": "1.0.3", "uuid": "DC01E5A8-63C1-35D0-A58B-9CA0114A22F9" },
+    "PhxNativeMetal": { "rev": "v41", "nvmtl_uuid": "34FD1156-1703-3503-8054-8A94E178CB77", "phxnative_uuid": "38257C06-A72A-3B76-9FE7-C6DDF0ED4BB3" },
+    "VoodooInput": { "version": "1.1.6", "uuid": "B5BEA2C9-6254-313A-BE09-4778DBB28F3E" },
+    "BTLEAdvFixup": { "version": "0.9.13", "uuid": "28E1C990-6DD3-3EBD-BB28-9268703720E4" },
+    "ForbiddenItlwm": { "version": "0.7.0", "uuid": "BCFBCC7B-D104-3619-A1AA-6AA1ADBF13DD" }
+  },
+  "kernel_health": {
+    "hang_kills": 0,
+    "gcfault_status": "0x00000000",
+    "tlb_flushes": 78012,
+    "tlb_timeouts": 0,
+    "tlb_max_us": 2,
+    "gfx_ring_flushes": 0,
+    "gfxoff": 1,
+    "cg": 1,
+    "gfx_acquire": 7,
+    "dcn_s0i3": 127,
+    "surface_gpu_on": 1,
+    "zerocopy": 1,
+    "zc_faults": 0,
+    "vcn": 1,
+    "av1_cap": 1
+  },
+  "bench_radv_vs_native_ab": {
+    "v41_default_no_pws_1_dump_1": {
+      "cpu_submit_us_median": 66.5,
+      "cpu_submit_us_mean": 118.4,
+      "multi_dispatch_64_ms": 1.170,
+      "multi_dispatch_us_per_disp": 18.28,
+      "compute_alu_gflops": 1310.3,
+      "compute_bw_gbs": 38.95,
+      "compute_lds_ms": 0.370,
+      "img_sobel_1080p_fps": 1638.0,
+      "gfx_quads_1080p_fps": 48.5,
+      "coreimage_1080p_fps": 143.4
+    },
+    "v41_no_pws_1_dump_0": {
+      "cpu_submit_us_median": 65.0,
+      "cpu_submit_us_mean": 80.1,
+      "multi_dispatch_64_ms": 0.883,
+      "multi_dispatch_us_per_disp": 13.80,
+      "compute_alu_gflops": 1491.6,
+      "compute_bw_gbs": 43.92,
+      "compute_lds_ms": 0.495,
+      "img_sobel_1080p_fps": 2214.8,
+      "gfx_quads_1080p_fps": 58.9,
+      "coreimage_1080p_fps": 105.0
+    },
+    "v41_no_pws_0_dump_0": {
+      "cpu_submit_us_median": 86.0,
+      "cpu_submit_us_mean": 165.4,
+      "multi_dispatch_64_ms": 0.894,
+      "multi_dispatch_us_per_disp": 13.98,
+      "compute_alu_gflops": 1440.2,
+      "compute_bw_gbs": 38.50,
+      "compute_lds_ms": 0.662,
+      "img_sobel_1080p_fps": 882.6,
+      "gfx_quads_1080p_fps": 55.8,
+      "coreimage_1080p_fps": 151.0
+    }
+  },
+  "compiler_corpus_sweep": {
+    "VideoFusion": { "ok": 367, "total": 367, "crashes": 0 },
+    "Photoshop_CrmSdk": { "ok": 71, "total": 71, "crashes": 0 },
+    "SkyLight_FC0": { "ok": 31, "total": 31, "crashes": 0 },
+    "SkyLight_FC1": { "ok": 31, "total": 31, "crashes": 0 },
+    "CoreImage": { "ok": 60, "total": 60, "crashes": 0 },
+    "QuartzCore_FC0": { "ok": 164, "total": 180, "crashes": 0, "failures": { "compute_imageblock": 16 } },
+    "RenderBox": { "ok": 56, "total": 60, "crashes": 0, "failures": { "unresolved_linked_function": 4 } },
+    "Apple_MPS": {
+      "ok": 3070,
+      "total": 3312,
+      "crashes": 0,
+      "offline_unlinked": 190,
+      "apple_agx_only_intrinsics": 9,
+      "amd_applicable_gaps": 43,
+      "gap_breakdown": {
+        "virtual32_simdgroup_matrix_simd_reduction": 34,
+        "aggregate_phi_i4_matmul": 3,
+        "pointer_select_gt16_bases": 2,
+        "vector_bf16_convert": 2,
+        "air_fast_asinh_f32": 1,
+        "llvm_usub_sat_i32": 1
+      }
+    }
+  }
+}

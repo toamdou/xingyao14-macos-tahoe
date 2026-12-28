@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-27T17:31:00-08:00",
+  "host": "MECHREVO WUJIE 14 (Ryzen 7 7840HS / Radeon 780M 1002:15bf / 16 GiB RAM / 512 MiB UMA)",
+  "os": "macOS Tahoe 26.7.3 (25G342) x86_64",
+  "release": {
+    "PhxNativeMetal_rev": "v42 (M11A + Zero-Copy Blackbox)",
+    "NVMTLDriver_uuid": "D82EE840-561C-3664-9D3A-45C691315F6E",
+    "PhxNativeMTLDriver_uuid": "61CA8CCB-EA59-3611-96BA-D0FC1A7C7AFB"
+  },
+  "live_gpu_m11a_tests": {
+    "M11A_1_flash_attention_sdpa": {
+      "status": "PASS",
+      "mat_max_err": 3.81e-6,
+      "simd_max_err": 4.77e-7,
+      "ops": ["simdgroup_float8x8", "simd_max", "simd_min", "simd_sum", "simd_prefix_inclusive_sum", "simd_broadcast_first", "simd_all", "simd_any", "simd_is_first"]
+    },
+    "M11A_2_inverse_hyperbolic": {
+      "status": "PASS",
+      "max_err": 4.77e-7,
+      "ops": ["asinh", "fast::asinh", "acosh", "atanh"],
+      "range_tested": "[-1e5, +1e5]"
+    },
+    "M11A_3_saturating_int": {
+      "status": "PASS",
+      "exact": "8/8",
+      "ops": ["air.add_sat.{u,s}", "air.sub_sat.{u,s}", "llvm.{u,s}{add,sub}.sat"]
+    },
+    "M11A_4_vector_bf16_convert": {
+      "status": "PASS",
+      "exact": "8/8",
+      "ops": ["bfloat4 <-> float4", "bfloat4 <- half4", "NaN preservation"]
+    },
+    "kills_delta": "0->0",
+    "gcfault_status": "0x00000000"
+  },
+  "compiler_corpus_sweep_v42": {
+    "crashes": 0,
+    "VideoFusion": "367/367 (100.0%)",
+    "Photoshop_CrmSdk": "71/71 (100.0%)",
+    "SkyLight_FC0_FC1": "31/31 (100.0%)",
+    "CoreImage": "60/60 (100.0%)",
+    "Apple_MPS_total": "3085/3312 (93.1%)",
+    "Apple_MPS_amd_applicable": "3085/3094 (99.71%)",
+    "fixes_verified": [
+      "Eliminated ShuffleVector/ConstDataSeq/ConstAggregate invalid nir_vec width SIGSEGV (MatrixFullyConnected_FP32_G13P crashes 2->0)",
+      "Unlocked FlashAttention SDPA virtual-32-lane simdgroup_matrix + simd_* reductions/scans/votes on Wave32",
+      "Unlocked vector BF16 air.convert.* (v16bf16/v4bf16), air.asinh/acosh/atanh, and llvm/air saturating int add/sub",
+      "Converted collect_ptr_active_bases to iterative DAG-visited traversal (max_bases=128)"
+    ]
+  },
+  "warm_interleaved_ab_bench": {
+    "dump_mode_2_deepcopy": {
+      "run1_cpu_submit_us": { "median": 75.0, "mean": 232.6 },
+      "run2_cpu_submit_us": { "median": 74.0, "mean": 127.5 },
+      "best_gfx_quads_fps": 118.7,
+      "best_sobel_fps": 2824.9
+    },
+    "dump_mode_1_zerocopy_default": {
+      "run1_cpu_submit_us": { "median": 75.0, "mean": 125.0 },
+      "run2_cpu_submit_us": { "median": 63.0, "mean": 73.5 },
+      "best_alu_gflops": 1799.6,
+      "best_gfx_quads_fps": 119.5,
+      "best_sobel_fps": 2828.9,
+      "best_coreimage_fps": 179.1
+    },
+    "dump_mode_0_off": {
+      "run1_cpu_submit_us": { "median": 64.0, "mean": 80.3 },
+      "run2_cpu_submit_us": { "median": 71.0, "mean": 119.6 },
+      "best_alu_gflops": 1814.0,
+      "best_gfx_quads_fps": 120.8,
+      "best_sobel_fps": 3053.4,
+      "best_coreimage_fps": 182.9
+    }
+  }
+}

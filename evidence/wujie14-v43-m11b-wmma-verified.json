@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-27T18:24:00-08:00",
+  "device": "MECHREVO WUJIE 14 (Ryzen 7 7840HS / Radeon 780M 1002:15bf rev 0xc7, 16 GiB RAM, 512 MiB UMA)",
+  "os": "macOS Tahoe 26.7.3 (25G342) x86_64",
+  "power_state": "Battery Power (98%, GPU clock capped)",
+  "milestone": "M11B — RDNA 3 GFX11 Hardware WMMA Matrix-Accelerator Lowering (PhxNativeMetal v43)",
+  "bundles": {
+    "NVMTLDriver_v43_staged_uuid": "CE57DAAF-14EA-34D9-83E0-1CCA6EFE3D3F",
+    "PhxNativeMTLDriver_v43_staged_uuid": "D5137467-62C1-3253-9BC3-D79B7FA0A04F",
+    "compiler_rev": "phx-aco-mesa-85fda3b3-gfx1103-v38",
+    "minos": "15.0",
+    "arch": "x86_64",
+    "zero_vulkan_radv_llvm": true
+  },
+  "architecture": {
+    "air_to_nir": "Dual-layout scan (use_wmma_layout_=true when zero raw thread_elements()/ExtractElement/ShuffleVector/BitCast lane accesses and all MMAs are 16-bit FP16/BF16); coalesced sgm8x8 coordinates col=L&7, r0=(b3<<2)|b4, r1=r0|2; emits vec2 cmat_muladd_amd placeholder; Apple M1 sgm_coords preserved 100% when thread_elements() or FP32 MMA is used; PHX_NO_WMMA=1 kill-switch.",
+    "nir_pass": "phx_nir_fold_packed_vec2_roundtrips() + phx_nir_lower_sgm_wmma() running post-unroll / post-SROA in phx_aco_pipeline.cpp (and phx_aco_gfx.cpp), eliminating 16-bit local-alloca pack/unpack roundtrips and fusing up to (1..2)x(1..2)x(1..2) + K-chained MMA groups into GFX11 v_wmma_{f32,f16,bf16}_16x16x16_{f16,bf16} with shared A/B packing caches (zero ds_bpermute for B and C, 4 ds_bpermute per 16x8 A slice)."
+  },
+  "isa_verification": {
+    "gemm_lds_f16_f32_64x64_wmma": {
+      "opcode": "v_wmma_f32_16x16x16_f16",
+      "wmma_count": 4,
+      "fma_count": 0,
+      "ds_bpermute": 16,
+      "v_permlanex16": 8,
+      "vgprs": 128,
+      "scratch_bytes": 0,
+      "code_bytes": 4680,
+      "lines": 716
+    },
+    "gemm_lds_f16_f32_64x64_no_wmma": {
+      "wmma_count": 0,
+      "fma_count": 512,
+      "v_permlanex16": 32,
+      "vgprs": 128,
+      "scratch_bytes": 0,
+      "code_bytes": 8840,
+      "lines": 1227
+    },
+    "gemm_lds_f16_f16_64x64_wmma": {
+      "opcode": "v_wmma_f16_16x16x16_f16",
+      "wmma_count": 4,
+      "fma_count": 0,
+      "ds_bpermute": 16,
+      "v_permlanex16": 8,
+      "vgprs": 128,
+      "scratch_bytes": 0,
+      "code_bytes": 4672,
+      "lines": 788
+    },
+    "gemm_lds_f16_f16_64x64_no_wmma": {
+      "wmma_count": 0,
+      "fma_count": 512,
+      "v_permlanex16": 32,
+      "vgprs": 128,
+      "scratch_bytes": 0,
+      "code_bytes": 7176,
+      "lines": 1292
+    },
+    "gemm_f16_f32_32x32_wmma": {
+      "opcode": "v_wmma_f32_16x16x16_f16",
+      "wmma_count": 1,
+      "ds_bpermute": 8,
+      "v_permlanex16": 4,
+      "vgprs": 64,
+      "scratch_bytes": 0,
+      "code_bytes": 2352
+    }
+  },
+  "edge_correctness": {
+    "single_8x8_nonzero_C_and_thread_elements_M1_layout": { "err": 0.0, "te_err": 0.0 },
+    "wmma_1x1x1_init_diag_transposed_load": { "err": 1.49e-8 },
+    "wmma_partial_1x1x2": { "err": 0.0 },
+    "wmma_partial_2x1x1": { "err": 0.0 },
+    "wmma_partial_1x2x1": { "err": 0.0 },
+    "wmma_bf16_bf16_2x2x2": { "err": 3.91e-3, "opcode": "v_wmma_bf16_16x16x16_bf16" },
+    "sgm_fp32_scalar_fallback": { "err": 0.0 }
+  },
+  "live_ab_1024x1024x1024_battery_steady": {
+    "lds_f16_f32_64x64": {
+      "no_wmma_ms": 1.25, "no_wmma_tflops": 1.717,
+      "wmma_ms": 0.76, "wmma_tflops": 2.809,
+      "speedup": 1.64, "max_err": 1.19e-6
+    },
+    "lds_f16_f16_64x64": {
+      "no_wmma_ms": 1.28, "no_wmma_tflops": 1.684,
+      "wmma_ms": 0.84, "wmma_tflops": 2.554,
+      "speedup": 1.52, "max_err": 0.0
+    },
+    "lds_bf16_f32_64x64": {
+      "no_wmma_ms": 1.54, "no_wmma_tflops": 1.395,
+      "wmma_ms": 0.75, "wmma_tflops": 2.847,
+      "speedup": 2.04, "max_err": 1.19e-6
+    },
+    "direct_f16_f32_32x32": {
+      "no_wmma_ms": 2.44, "no_wmma_tflops": 0.878,
+      "wmma_ms": 1.79, "wmma_tflops": 1.200,
+      "speedup": 1.37, "max_err": 1.19e-6
+    },
+    "direct_f16_f16_32x32": {
+      "no_wmma_ms": 2.06, "no_wmma_tflops": 1.040,
+      "wmma_ms": 1.63, "wmma_tflops": 1.314,
+      "speedup": 1.26, "max_err": 0.0
+    },
+    "direct_bf16_f32_32x32": {
+      "no_wmma_ms": 2.25, "no_wmma_tflops": 0.952,
+      "wmma_ms": 1.50, "wmma_tflops": 1.429,
+      "speedup": 1.50, "max_err": 1.19e-6
+    }
+  },
+  "regression_sweeps": {
+    "test_m11a_mps_sdpa": "4/4 PASS (kills=0->0, fault=0x0)",
+    "sweep_real_apps_crashes": 0,
+    "videofusion": "367/367 (100.0%)",
+    "apple_mps_raw": "3085/3312 (93.1%, AMD-applicable 3085/3094 = 99.71%)",
+    "photoshop_crmsdk": "71/71 (100.0%)",
+    "skylight_fc0_fc1": "31/31 (100.0%)",
+    "quartzcore_fc0_fc1": "164/180 (91.1%)",
+    "renderbox": "56/60 (93.3%)",
+    "coreimage": "60/60 (100.0%)"
+  },
+  "gpu_health": {
+    "hang_kills_delta": 0,
+    "gcfault_status": "0x00000000"
+  }
+}

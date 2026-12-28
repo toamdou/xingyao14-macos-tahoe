@@ -69,6 +69,8 @@ static_assert(sizeof(nir_instr_type) == 1, "ENUM_PACKED mismatch with Mesa libni
 
 extern pthread_mutex_t gPhxMesaCompilerMutex;
 
+extern bool phx_nir_lower_sgm_wmma(nir_shader *nir);
+
 namespace {
 
 constexpr const char *kGfxCompilerRev = "phx-aco-gfx-mesa-85fda3b3-gfx1103-v36";
@@ -1729,6 +1731,7 @@ bool is_subgroup_or_quad_intrinsic(nir_intrinsic_op op) {
     case nir_intrinsic_is_subgroup_invocation_lt_amd:
     case nir_intrinsic_is_helper_invocation:
     case nir_intrinsic_load_helper_invocation:
+    case nir_intrinsic_cmat_muladd_amd:
         return true;
     default:
         return false;
@@ -1751,6 +1754,7 @@ bool scan_nir_uses_subgroup_ops(nir_shader *nir) {
 }
 
 void run_gfx11_backend_nir_passes(nir_shader *nir, uint32_t wave_size = kNggWaveSize) {
+    NIR_PASS(_, nir, phx_nir_lower_sgm_wmma);
     NIR_PASS(_, nir, nir_lower_continue_constructs);
     NIR_PASS(_, nir, nir_lower_flrp, 16u | 32u | 64u, false);
     NIR_PASS(_, nir, nir_normalize_sin_cos);

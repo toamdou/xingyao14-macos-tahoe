@@ -88,7 +88,7 @@ All first-party binaries below are prebuilt (`x86_64`, `minos 15.0`, `codesign -
 | **PhxAccel.kext** | **Zero-Copy + AV1 + BLON + Backlight Fix** | `scripts/macos/build-out/ext-display/PhxAccel.kext` | `F4B031B3` | `/Library/Extensions/PhxAccel.kext` (via `kinst.sh`) |
 | **PhxS0ix.kext** | **v21.5.0** | `scripts/macos/build-out/phxs0ix/PhxS0ix.kext` | `6EF7C702` | `EFI/OC/Kexts/PhxS0ix.kext` |
 | **PhxCPPC.kext** | **1.0.3** | `scripts/macos/build-out/phxcppc/PhxCPPC.kext` (mirrored in `custom-efi/Kexts/`) | `DC01E5A8` | `EFI/OC/Kexts/PhxCPPC.kext` |
-| **NVMTLDriver.bundle** | **`PhxNativeMetal` M10B `v41` (Zero Vulkan)** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `34FD1156` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/` (via `switch_metal_driver.sh --upgrade-ws`) |
+| **NVMTLDriver.bundle** | **`PhxNativeMetal` M11A `v42` (Zero Vulkan)** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `D82EE840` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/` (via `switch_metal_driver.sh --upgrade-ws`) |
 | **VCN 4.0.2 Suite** | **H.264 / HEVC / VP9 / AV1** | `scripts/macos/build-out/phxva/{PhxVADriver,AMDRadeonVADriver2,PhxAV1VideoDecoder}.bundle` | via `install_vcn.sh` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/` |
 | **WujieBar.app + `phxcppcd.sh`** | **90s canary + 60s boot-burst + hang flight-recorder** | `apps/WujieBar/WujieBar.app` + `scripts/macos/phxcppcd.sh` | `48096E1B` | `/Applications/WujieBar.app` + `/Users/Shared/gpu/phxcppcd.sh` |
 

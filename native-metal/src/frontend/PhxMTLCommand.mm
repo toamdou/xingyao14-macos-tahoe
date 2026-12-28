@@ -380,7 +380,7 @@ static inline uint32_t phx_pack_r11g11b10f(double r, double g, double b) {
 struct PhxDebugCfg {
     int multi_ib = 1;
     int no_pws_flush = 1; /* v39: default non-PWS per-process EOP memory fence (avoids global PWS counter/GFXOFF stalls) */
-    int dump_ib_on_hang = 1;
+    int dump_ib_on_hang = 1; /* 0=off, 1=zero-copy metadata ring (copies IB dwords only on hang), 2=deep-copy every submit */
 };
 
 static const PhxDebugCfg &phx_debug_cfg(void) {
@@ -408,7 +408,7 @@ static const PhxDebugCfg &phx_debug_cfg(void) {
                 } else if (strcmp(p, "no_pws_flush") == 0) {
                     c.no_pws_flush = (val != 0) ? 1 : 0;
                 } else if (strcmp(p, "dump_ib_on_hang") == 0) {
-                    c.dump_ib_on_hang = (val != 0) ? 1 : 0;
+                    c.dump_ib_on_hang = (val < 0) ? 0 : (val > 2 ? 2 : val);
                 }
             }
             fclose(fp);
@@ -421,7 +421,8 @@ static const PhxDebugCfg &phx_debug_cfg(void) {
             c.no_pws_flush = (strcmp(e, "0") != 0 && e[0] != '\0') ? 1 : 0;
         }
         if (const char *e = getenv("PHX_HANG_DUMP_IB")) {
-            c.dump_ib_on_hang = (strcmp(e, "0") == 0) ? 0 : 1;
+            const int v = atoi(e);
+            c.dump_ib_on_hang = (v < 0) ? 0 : (v > 2 ? 2 : v);
         }
         s_cfg = c;
         s_init.store(2, std::memory_order_release);
@@ -453,6 +454,7 @@ struct PhxHistIb {
     uint64_t va = 0ull;
     uint32_t len_dw = 0u;
     uint32_t ip_type = 0u;
+    const uint32_t *live_cpu_ptr = nullptr; /* pinned in-flight IB BO pointer (valid until seq retires) */
     char tag[256]{};
     std::vector<uint32_t> dwords;
 };
@@ -484,9 +486,11 @@ static void phx_record_submit_history(PhxMTLDevice *mtlDev,
                                       const phx_bo_t *ib_bo,
                                       const PhxTrackedIb *ibs,
                                       uint32_t count) {
-    if (!phx_debug_cfg().dump_ib_on_hang || !mtlDev || seq == 0u || !ibs || count == 0u) {
+    const int dump_mode = phx_debug_cfg().dump_ib_on_hang;
+    if (dump_mode <= 0 || !mtlDev || seq == 0u || !ibs || count == 0u) {
         return;
     }
+    const bool deep_copy = (dump_mode >= 2);
     const uint32_t n = (count < PHXN_MAX_IBS) ? count : PHXN_MAX_IBS;
     pthread_mutex_lock(&g_hangHistLock);
     PhxHistSubmit &dst = g_hangHist[g_hangHistHead % kPhxHangHistCap];
@@ -506,11 +510,18 @@ static void phx_record_submit_history(PhxMTLDevice *mtlDev,
         hi.va = ibs[i].va;
         hi.len_dw = ibs[i].len_dw;
         hi.ip_type = ibs[i].ip_type;
-        snprintf(hi.tag, sizeof(hi.tag), "%s", ibs[i].tag);
-        if (ibs[i].cpu_ptr && ibs[i].len_dw > 0u) {
+        hi.live_cpu_ptr = ibs[i].cpu_ptr;
+        if (ibs[i].tag[0]) {
+            const size_t tlen = strnlen(ibs[i].tag, sizeof(hi.tag) - 1u);
+            memcpy(hi.tag, ibs[i].tag, tlen);
+            hi.tag[tlen] = '\0';
+        } else {
+            hi.tag[0] = '\0';
+        }
+        if (deep_copy && ibs[i].cpu_ptr && ibs[i].len_dw > 0u) {
             const uint32_t cap = (ibs[i].len_dw <= 8192u) ? ibs[i].len_dw : 8192u;
             hi.dwords.assign(ibs[i].cpu_ptr, ibs[i].cpu_ptr + cap);
-        } else {
+        } else if (!hi.dwords.empty()) {
             hi.dwords.clear();
         }
     }
@@ -598,7 +609,24 @@ static void phx_dump_hang_history(PhxMTLDevice *mtlDev,
     for (size_t k = 0u; k < take; ++k) {
         PhxHistSubmit &r = g_hangHist[cand_idx[k]];
         r.dumped = true;
-        to_dump.push_back(r);
+        PhxHistSubmit snap = r;
+        /* Zero-copy mode (dump_ib_on_hang=1): materialize IB dwords on demand from the pinned
+         * in-flight IB BO only when a 3.5s hang actually fires (zero hot-path memcpy overhead).
+         * Verify the slot still owns this exact ib_bo VA before dereferencing live_cpu_ptr. */
+        const phx_bo_t *slot_ib = (snap.slot_idx < kPhxSubmitRingSlots)
+                                      ? mtlDev->_submitSlots[snap.slot_idx].ib_bo
+                                      : nullptr;
+        const bool ib_bo_live = (slot_ib != nullptr &&
+                                 slot_ib->gpu_va == snap.ib_bo_va &&
+                                 slot_ib->cpu_ptr != nullptr);
+        for (uint32_t i = 0u; i < snap.ib_count; ++i) {
+            PhxHistIb &hi = snap.ibs[i];
+            if (hi.dwords.empty() && ib_bo_live && hi.live_cpu_ptr && hi.len_dw > 0u) {
+                const uint32_t cap = (hi.len_dw <= 8192u) ? hi.len_dw : 8192u;
+                hi.dwords.assign(hi.live_cpu_ptr, hi.live_cpu_ptr + cap);
+            }
+        }
+        to_dump.push_back(std::move(snap));
     }
     pthread_mutex_unlock(&g_hangHistLock);
 

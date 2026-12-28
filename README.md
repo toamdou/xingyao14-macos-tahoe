@@ -138,7 +138,7 @@
 | **PhxAccel.kext** | **Zero-Copy + AV1 + BLON + 亮度修复** | `scripts/macos/build-out/ext-display/PhxAccel.kext` | `F4B031B3` | `/Library/Extensions/PhxAccel.kext`（经 `kinst.sh` 重建 AuxKC） |
 | **PhxS0ix.kext** | **v21.5.0** | `scripts/macos/build-out/phxs0ix/PhxS0ix.kext` | `6EF7C702` | `EFI/OC/Kexts/PhxS0ix.kext` |
 | **PhxCPPC.kext** | **1.0.3** | `scripts/macos/build-out/phxcppc/PhxCPPC.kext`（同步于 `custom-efi/Kexts/`） | `DC01E5A8` | `EFI/OC/Kexts/PhxCPPC.kext` |
-| **NVMTLDriver.bundle** | **`PhxNativeMetal` M10B `v41`（零 Vulkan）** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `34FD1156` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/`（经 `switch_metal_driver.sh --upgrade-ws` 切换） |
+| **NVMTLDriver.bundle** | **`PhxNativeMetal` M11A `v42`（零 Vulkan）** | `scripts/macos/build-out/native-metal/NVMTLDriver.bundle` | `D82EE840` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/`（经 `switch_metal_driver.sh --upgrade-ws` 切换） |
 | **VCN 4.0.2 三件套** | **H.264 / HEVC / VP9 / AV1** | `scripts/macos/build-out/phxva/{PhxVADriver,AMDRadeonVADriver2,PhxAV1VideoDecoder}.bundle` | 见 `install_vcn.sh` | `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/`（经 `install_vcn.sh`） |
 | **WujieBar.app + `phxcppcd.sh`** | **90s 保护期 + 60s 电池开机加速 + 零唤醒黑匣子** | `apps/WujieBar/WujieBar.app` + `scripts/macos/phxcppcd.sh` | `48096E1B` | `/Applications/WujieBar.app` + `/Users/Shared/gpu/phxcppcd.sh`（经 `install_wujiebar.sh`） |
 
