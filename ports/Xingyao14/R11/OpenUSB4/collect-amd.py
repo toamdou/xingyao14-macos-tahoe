@@ -30,7 +30,8 @@ def walk(nodes):
         if node.get('IOObjectClass') in ('OpenUSB4AMD','OpenUSB4') or 'AMDUSB4Stage' in node:
             row={k:v for k,v in node.items() if k.startswith('AMD') or k in (
                 'Stage1_Platform','Stage2_HostRouter','Stage2_HostRouter_Status','Stage2_IRQ_Count',
-                'Stage3_HR_Config','Stage4_TRP_Found','Stage5_PowerMode')}
+                'Stage3_HR_Config','Stage4_TRP_Found','Stage5_PowerMode','Stage7_NetController',
+                'Stage7_XDomain','Stage7_Paths','Stage7_RingsFail','Stage7_ApproveXDomain')}
             yield dict(row,source=name)
         yield from walk(node.get('IORegistryEntryChildren',[]))
 

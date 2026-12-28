@@ -59,10 +59,10 @@ amd-lab: $(BIN)
 	codesign --force -s - build/PhoenixLab/OpenUSB4.kext
 	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
 
-build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp | build
+build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp | build
 	clang++ $(CXXFLAGS) -c OpenUSB4.cpp -o $@
 
-build/XDomain.o: XDomain.cpp OpenUSB4.hpp USB4Regs.hpp TBNetwork.hpp | build
+build/XDomain.o: XDomain.cpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp TBNetwork.hpp | build
 	clang++ $(CXXFLAGS) -c XDomain.cpp -o $@
 
 build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp | build

@@ -247,6 +247,11 @@ void OpenUSB4::tbipComputeStableMac() {
     uuidWords[1] = (static_cast<uint32_t>(did) << 16) | devFn;
     uuidWords[2] = 0x4f555334U; // 'OU40'
     uuidWords[3] = 0xffffffffU;
+    if (fPhoenix) {
+        memcpy(uuidWords,fSwCmLocalUuid,8);
+        uuidWords[2]=(0x1022u<<16)|did;
+        uuidWords[3]=devFn;
+    }
     uint32_t hash = tbJhash2(uuidWords, 0);
     fXdLocalMac[0] = static_cast<uint8_t>((static_cast<uint32_t>(portIdx) << 4) | 0x02U);
     memcpy(&fXdLocalMac[1], &hash, 4);
@@ -336,7 +341,7 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     // - Integrated Intel (ICL/TGL+): Linux icm_icl_set_uuid() uses VS_CAP_10/11 + ffffffff x2.
     // - Discrete controllers (Maple Ridge): no VS_CAP_10/11; use Host Router UUID from ROUTER_CS_7..8
     //   cached in fSwCmLocalUuid (or fall back to the ICM event local_uuid).
-    if (fIsDiscrete) {
+    if (fIsDiscrete || fPhoenix) {
         bool hasHostUuid = false;
         for (int i = 0; i < 16; i++) {
             if (fSwCmLocalUuid[i] != 0) {
@@ -436,7 +441,7 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     setProperty("Stage7_XDomain", msg);
     if (memcmp(fXdLocalUuid, fXdRootUuid, 16) != 0) {
         LOG("XDomain: WARNING event local_uuid != %s root uuid",
-            fIsDiscrete ? "ROUTER_CS_7/8" : "VS_CAP10/11");
+            (fIsDiscrete || fPhoenix) ? "ROUTER_CS_7/8" : "VS_CAP10/11");
     }
 
     if (fNetController) {
@@ -1074,6 +1079,7 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
     uint32_t routeHi = xdGet32(host + 0);
     uint32_t routeLo = xdGet32(host + 4);
     uint64_t route = (static_cast<uint64_t>(routeHi & 0x7fffffffU) << 32) | routeLo;
+    if (fPhoenix && (!fPortCount || !phoenix::netRoute(route,fPorts[0].lane0Port,fPorts[0].tunnelActive))) return;
     uint32_t length_sn = xdGet32(host + 8);
     uint8_t seq = static_cast<uint8_t>((length_sn >> 27) & 3U);
     uint32_t payloadWords = length_sn & 0x3fU;
@@ -1270,6 +1276,8 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                                   uint16_t receivePath, uint16_t receiveRing) {
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
+    if (fPhoenix && (!fNetEnabled || fSleeping || fPath.written || fProtocol.used ||
+        !fPortCount || fXdRoute!=fPorts[0].lane0Port || transmitRing!=1 || receiveRing!=1)) return false;
     if (!fXdUp || lanePort == 0 || nhiPort == 0 || transmitRing == 0 || receiveRing == 0) {
         setProperty("Stage7_ApproveXDomain", "swcm_invalid_args");
         return false;
@@ -1389,6 +1397,8 @@ bool OpenUSB4::tbipEnablePaths() {
 }
 
 bool OpenUSB4::tbipStartRings() {
+    if (fPhoenix && (!fPhoenixOwned || fHopCount!=3 || fSleeping || !fNetEnabled ||
+        !phoenix::ringsIdle(readMMIO32(NHI_REG_TX_OPTIONS_BASE+32),readMMIO32(NHI_REG_RX_OPTIONS_BASE+32)))) return false;
     if (!fBar0Base || !fHopCount || fHopCount > 64) {
         char d[128];
         snprintf(d, sizeof(d), "invalid bar=%u hop=%u", fBar0Base ? 1 : 0, fHopCount);
@@ -1432,6 +1442,23 @@ bool OpenUSB4::tbipStartRings() {
             setProperty("Stage7_RingsFail", d);
             LOG("TBIP: DMA buffer allocation failed (%s)", d);
             goto fail;
+        }
+        if (fPhoenix) {
+            IOBufferMemoryDescriptor *mem[]={fNetTxRingDescMem,fNetRxRingDescMem,fNetTxBufMem,fNetRxBufMem};
+            uint64_t *addr[]={&fNetTxRingPhys,&fNetRxRingPhys,&fNetTxBufPhys,&fNetRxBufPhys};
+            for(unsigned i=0;i<4;i++) {
+                auto cmd=IODMACommand::withSpecification(kIODMACommandOutputHost64,64,0,IODMACommand::kMapped,0,16);
+                if (!cmd || cmd->setMemoryDescriptor(mem[i])!=kIOReturnSuccess) {
+                    OSSafeReleaseNULL(cmd);tbipReleaseDmaBuffers();return false;
+                }
+                fPhoenixNetMaps[i]=cmd;
+                UInt64 pos=0;UInt32 count=1;IODMACommand::Segment64 seg={};
+                if (cmd->gen64IOVMSegments(&pos,&seg,&count)!=kIOReturnSuccess || count!=1 ||
+                    !seg.fIOVMAddr || (seg.fIOVMAddr&15) || seg.fLength!=mem[i]->getLength()) {
+                    tbipReleaseDmaBuffers();return false;
+                }
+                *addr[i]=seg.fIOVMAddr;
+            }
         }
         setProperty("Stage7_TbipDma", "allocated");
     }
@@ -1547,7 +1574,8 @@ bool OpenUSB4::tbipStartRings() {
         if (notifyRegs > 4U) {
             notifyRegs = 4U;
         }
-        for (uint32_t r = 0; r < notifyRegs; r++) {
+        if (fPhoenix) writeMMIO32(phoenix::clearStatus,(1u<<txBit)|(1u<<rxBit));
+        else for (uint32_t r = 0; r < notifyRegs; r++) {
             (void)readMMIO32(NHI_REG_RING_NOTIFY_BASE + r * 4U);
         }
         (void)tbipPoll(64);
@@ -1564,6 +1592,7 @@ fail:
 }
 
 void OpenUSB4::tbipReleaseDmaBuffers() {
+    for (auto &cmd:fPhoenixNetMaps) if(cmd) {cmd->clearMemoryDescriptor();OSSafeReleaseNULL(cmd);}
     if (fNetTxRingDescMem) { fNetTxRingDescMem->complete(kIODirectionInOut); OSSafeReleaseNULL(fNetTxRingDescMem); }
     if (fNetRxRingDescMem) { fNetRxRingDescMem->complete(kIODirectionInOut); OSSafeReleaseNULL(fNetRxRingDescMem); }
     if (fNetTxBufMem)      { fNetTxBufMem->complete(kIODirectionInOut);      OSSafeReleaseNULL(fNetTxBufMem); }
@@ -1583,6 +1612,7 @@ void OpenUSB4::tbipStopRings() {
     if (fNetPollTimer) {
         fNetPollTimer->cancelTimeout();
     }
+    if (fPhoenix && fNetLock) IOLockLock(fNetLock);
     if (fNetRingStarted && fBar0Base) {
         const uint32_t txRingOff = NHI_REG_TX_RING_BASE + NET_TX_RING_HOP * 16U;
         const uint32_t rxRingOff = NHI_REG_RX_RING_BASE + NET_RX_RING_HOP * 16U;
@@ -1602,6 +1632,7 @@ void OpenUSB4::tbipStopRings() {
         (void)readMMIO32(txRingOff + 0);
         (void)readMMIO32(rxRingOff + 0);
         auto clrIrqBit = [this](uint32_t bit) {
+            if (fPhoenix) {writeMMIO32(phoenix::clearMask,1u<<bit);return;}
             if (bit >= 64) return;
             uint32_t off = NHI_REG_RING_INTERRUPT_BASE + (bit / 32U) * 4U;
             uint32_t m = readMMIO32(off);
@@ -1612,6 +1643,7 @@ void OpenUSB4::tbipStopRings() {
         clrIrqBit(fHopCount + NET_RX_RING_HOP);
     }
     fNetRingStarted = false;
+    if (fPhoenix && fNetLock) IOLockUnlock(fNetLock);
     fNetTxProd = 0;
     fNetTxCons = 0;
     fNetRxHead = 0;
@@ -1920,6 +1952,9 @@ int OpenUSB4::tbipTransmitMbuf(mbuf_t m, uint32_t len,
     }
 
     IOLockLock(fNetLock);
+    if (fPhoenix && (!fNetRingStarted || !fNetEnabled || fSleeping)) {
+        IOLockUnlock(fNetLock);return -2;
+    }
     tbipReclaimTxLocked();
     uint32_t used = (static_cast<uint32_t>(fNetTxProd) + NET_TX_RING_SIZE - fNetTxCons) % NET_TX_RING_SIZE;
     uint32_t avail = (NET_TX_RING_SIZE - 1U) - used;

@@ -14,6 +14,7 @@
 
 #include "USB4Regs.hpp"
 #include "Phoenix.hpp"
+#include "PhoenixProtocol.hpp"
 #include "TBReportNodes.hpp"
 
 class TBNetController;
@@ -122,6 +123,16 @@ private:
     void phoenixUndo();
     void phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
     IODMACommand *fPhoenixMaps[4] = {};
+    IODMACommand *fPhoenixNetMaps[4] = {};
+    bool fPhoenixUSB=false, fPhoenixDP=false;
+    phoenix::Adapter fUSBHost={},fDPHost={};
+    phoenix::Protocol fProtocol={};
+    struct ProtocolIO {
+        OpenUSB4 *owner;
+        bool operator()(bool write,phoenix::Reg r,uint32_t *words);
+        void delay();
+    };
+    void phoenixProtocolStop();
     bool startPhoenix();
     bool phoenixReady();
     bool phoenixGrant();
