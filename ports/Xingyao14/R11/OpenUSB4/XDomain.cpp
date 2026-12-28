@@ -312,6 +312,10 @@ bool OpenUSB4::createNetController() {
     c->registerService();
     fNetController = c;
     bool started = c->start(this);
+    if (fPhoenix && !started) {
+        c->detach(this);
+        OSSafeReleaseNULL(fNetController);
+    }
     setProperty("Stage7_NetController", started ? "started" : "start_failed");
     LOG("XDomain: TBNetController create start=%d loc=%s", started ? 1 : 0, locStr);
     return started;

@@ -103,7 +103,7 @@ struct Protocol {
     template<class IO> bool hop(IO &io,uint8_t route,uint8_t in,uint8_t out,bool sink,bool video,unsigned credits) {
         uint8_t id=video?9:8;
         uint32_t words[2]={};
-        uint8_t link=wire+unsigned(video);
+        uint8_t link=static_cast<uint8_t>(wire+unsigned(video));
         usb4BuildHopEntryEx(words,sink?id:link,out,true,true,uint8_t(credits),video?1:dp?2:3,dp?1:2,!video,!video&&!sink);
         return change(io,{route,in,uint16_t((sink?link:id)*2),kUSB4SpaceHops,2},0x80ffffff,words[0],0x0f00070f,words[1]);
     }
