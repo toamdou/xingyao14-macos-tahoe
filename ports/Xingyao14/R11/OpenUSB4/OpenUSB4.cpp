@@ -2270,7 +2270,7 @@ void OpenUSB4::repostRxSlot(uint16_t idx) {
 
 void OpenUSB4::handleAsyncPacket(uint8_t pdf, const uint32_t *beWords, uint32_t wordCount) {
     if (fPhoenix && pdf!=kUSB4PkgEvent && !(fNetEnabled && fNetController && !fSleeping &&
-        !fProtocol.used && !fPath.written &&
+        !fProtocol.used && !fDisplay.used && !fPath.written &&
         (pdf==kUSB4PkgXDomainReq || pdf==kUSB4PkgXDomainResp))) return;
     bool prevInAsync = fInAsyncPacket;
     fInAsyncPacket = true;
@@ -3341,7 +3341,8 @@ bool OpenUSB4::ProtocolIO::operator()(bool write,phoenix::Reg r,uint32_t *words)
 void OpenUSB4::ProtocolIO::delay() { IOSleep(10); }
 void OpenUSB4::phoenixProtocolStop() {
     ProtocolIO io{this};
-    bool ok=fProtocol.stop(io);
+    bool ok=fDisplay.stop(io);
+    if (!fProtocol.stop(io)) ok=false;
     setProperty("AMDProtocolCleanup",ok?"acknowledged":"incomplete");
     if (!ok) fPhoenixDP=fPhoenixUSB=false;
 }
@@ -3377,7 +3378,9 @@ void OpenUSB4::tearDownDownstreamPCIe(USB4PortSlot *slot) {
         return;
     }
     if (fPhoenix) {
-        if (fProtocol.used) phoenixProtocolStop(); else phoenixUndo();
+        if (fPath.written) phoenixUndo();
+        if (fProtocol.used || fDisplay.used) phoenixProtocolStop();
+        setProperty("AMDActiveProtocols",uint64_t(0),8);
         slot->tunnelActive=false;
         removeDownstreamTbNode(slot);
         setProperty("AMDPath","inactive");
@@ -3543,7 +3546,7 @@ void OpenUSB4::publishHostTbTopology(uint16_t vid, uint16_t did, uint8_t rev,
 
     for (uint8_t i = 0; i < fPortCount; i++) {
         USB4PortSlot *slot = &fPorts[i];
-        slot->receptacleId = static_cast<uint8_t>(i + 1);
+        slot->receptacleId = static_cast<uint8_t>(fPhoenix ? fPCIDevice->getFunctionNumber()-4 : i+1);
 
         uint32_t curSpd0 = 0, curW0 = 0;
         readLaneLinkCaps(0, slot->lane0Port, slot->lane0CapOff,
@@ -4531,7 +4534,7 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
     uint8_t dsLane1Cap = 0;
     uint8_t dsPcieUpPort = 0;
     uint8_t dsPcieCapOff = 0;
-    phoenix::Adapter remote={};
+    phoenix::Adapter usb={},display={};
 
     uint8_t limit = (maxPort > 24) ? 24 : maxPort;
     for (uint8_t p = 1; p <= limit; p++) {
@@ -4553,11 +4556,11 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
         uint8_t laneCapOff = 0;
         uint8_t adapCapOff = 0;
         dumpCapList(dsRoute, kUSB4SpacePort, p, pCap, pCaps, sizeof(pCaps), &laneCapOff, &adapCapOff);
-        if (fPhoenix && adapCapOff && !remote.port) {
-            if (fPhoenixUSB && pType==kUSB4PortUSB3Up) remote={p,adapCapOff};
-            if (fPhoenixDP && pType==kUSB4PortDPOut) {
+        if (fPhoenix && adapCapOff) {
+            if (fPhoenixUSB && !usb.port && pType==kUSB4PortUSB3Up) usb={p,adapCapOff};
+            if (fPhoenixDP && !display.port && pType==kUSB4PortDPOut) {
                 uint32_t hpd=0;
-                if (cfgRead(dsRoute,kUSB4SpacePort,p,adapCapOff+2,1,&hpd,120) && (hpd&64)) remote={p,adapCapOff};
+                if (cfgRead(dsRoute,kUSB4SpacePort,p,adapCapOff+2,1,&hpd,120) && hpd!=~0u && (hpd&64)) display={p,adapCapOff};
             }
         }
 
@@ -4595,20 +4598,50 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
     char bondKey[40];
     snprintf(bondKey, sizeof(bondKey), "Stage3_Bonding_P%02u", slot->lane0Port);
     setProperty(bondKey, bonded ? "bonded_dual_lane" : "single_lane");
-    if (fPhoenix && (fPhoenixUSB || fPhoenixDP)) {
+    if (fPhoenix) {
         uint32_t phy=0;
-        if (!remote.port || !dsLane0Cap || !slot->lane0CapOff ||
+        if (!dsLane0Cap || !slot->lane0CapOff || !slot->usb4CapOff || fXdUp || slot->xdomainActive ||
             !cfgRead(0,kUSB4SpacePort,slot->lane0Port,slot->lane0CapOff+1,1,&phy,150) ||
-            ((phy>>26)&15)!=2 || (fPhoenixDP && ((phy>>16)&15)!=4)) return false;
+            ((phy>>26)&15)!=2) return false;
         ProtocolIO io{this};
-        if (!fProtocol.start(io,fPhoenixDP?fDPHost:fUSBHost,remote,slot->lane0Port,dsUpPort,
-                             slot->usb4CapOff,fPhoenixDP,bonded)) {
-            phoenixProtocolStop();setProperty("AMDPath","protocol-setup-failed");return false;
+        unsigned active=0, reserved=0;
+        bool clean=true;
+        if (usb.port && fUSBHost.port) {
+            if (fProtocol.start(io,fUSBHost,usb,slot->lane0Port,dsUpPort,slot->usb4CapOff,
+                                false,bonded,fPhoenixTunnel?9:8)) {
+                active|=2;reserved=bonded?32:16;
+            } else clean=fProtocol.stop(io);
         }
-        slot->tunnelActive=true;
-        setProperty("AMDPath",fPhoenixDP?"dp-dprx-done":"usb3-adapters-enabled");
-        publishDownstreamTbNode(slot,dsRoute,vid,did,rev,dsVer,dsUpPort,dsLane0Cap,dsLane1Port,dsLane1Cap);
-        return true;
+        if (clean && display.port && fDPHost.port && bonded && ((phy>>16)&15)==4) {
+            if (fDisplay.start(io,fDPHost,display,slot->lane0Port,dsUpPort,slot->usb4CapOff,
+                               true,bonded,active?10:fPhoenixTunnel?9:8,reserved,active!=0)) {
+                active|=4;++reserved;
+            } else clean=fDisplay.stop(io);
+        }
+        if (clean && fPhoenixTunnel && slot->trpBridge && !slot->trpBridge->isInactive() &&
+            dsPcieUpPort && dsPcieCapOff && slot->hostPciePort && slot->hostPcieCapOff) {
+            auto credits=[&](uint64_t route,uint8_t port) -> unsigned {
+                uint32_t cs=0;
+                if (!cfgRead(route,kUSB4SpacePort,port,4,1,&cs,150)) return 0;
+                unsigned avail=phoenix::available(cs,reserved), goal=bonded?32:16;
+                return avail<USB4_MIN_PCIE_CREDITS?0:avail<goal?avail:goal;
+            };
+            unsigned host=credits(0,slot->lane0Port),dev=credits(dsRoute,dsUpPort);
+            if (fPath.activate([this](auto... args){return phoenixPathIO(args...);},slot->lane0Port,
+                slot->hostPciePort,slot->hostPcieCapOff,slot->usb4CapOff,dsUpPort,dsPcieUpPort,
+                dsPcieCapOff,host,dev,active!=0)) active|=1;
+            else if (fPath.written) phoenixUndo();
+        }
+        if (!clean) {
+            fPhoenixUSB=fPhoenixDP=fPhoenixTunnel=false;
+            setProperty("AMDProtocolCleanup","incomplete");
+        }
+        setProperty("AMDActiveProtocols",uint64_t(active),8);
+        slot->tunnelActive=active!=0;
+        setProperty("AMDPath",active?"adapters-enabled":"no-compatible-path");
+        if (active) publishDownstreamTbNode(slot,dsRoute,vid,did,rev,dsVer,dsUpPort,dsLane0Cap,dsLane1Port,dsLane1Cap);
+        if (active&1) {IOSleep(100);phoenixCheckBridge(slot,true);}
+        return active!=0;
     }
 
     // Step 4: Build & Activate Bidirectional PCIe Tunnel!
@@ -4623,22 +4656,6 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
 
     uint8_t hostLaneCred = calcLaneCredits(0, slot->lane0Port, bonded);
     uint8_t dsLaneCred   = calcLaneCredits(dsRoute, dsUpPort, bonded);
-    if (fPhoenix) {
-        if (!fPath.activate([this](auto... args){return phoenixPathIO(args...);},slot->lane0Port,
-            slot->hostPciePort,slot->hostPcieCapOff,slot->usb4CapOff,dsUpPort,dsPcieUpPort,
-            dsPcieCapOff,hostLaneCred,dsLaneCred)) {
-            if (fPath.written) phoenixUndo();
-            setProperty("AMDPath","setup-failed");
-            return false;
-        }
-        slot->tunnelActive=true;
-        publishDownstreamTbNode(slot,dsRoute,vid,did,rev,dsVer,dsUpPort,dsLane0Cap,dsLane1Port,dsLane1Cap);
-        setProperty("AMDPath","adapters-enabled");
-        IOSleep(100);
-        phoenixCheckBridge(slot,true);
-        return true;
-    }
-
     // Check existing pre-boot PCIe tunnel state before programming hops:
     // - If TRP already has a live working PCIe device AND both ends have PE=1, adopt it cleanly
     //   without bouncing PE=0 (avoids "Disk Not Ejected Properly" on cold-booted NVMe drives!).
@@ -5163,7 +5180,7 @@ bool OpenUSB4::enumerateHostRouter() {
                 snprintf(extra, sizeof(extra), " st=%u(%s) spd=%u w=%u",
                          state, usb4LaneStateName(state), speed, width);
             }
-            if ((p % 2 == 1) && fPortCount < MAX_USB4_PORTS) {
+            if (phoenix::primaryLane(fPhoenix,p,usb4CapOff) && fPortCount < MAX_USB4_PORTS) {
                 if (inHop >= 1 && inHop <= 0x3ffU) {
                     fLocalMaxHop = inHop;
                 }
@@ -5182,7 +5199,7 @@ bool OpenUSB4::enumerateHostRouter() {
                     setProperty(uKey, uVal);
                 }
                 fPortCount++;
-            } else if ((p % 2 == 0) && fPortCount > 0 &&
+            } else if ((fPhoenix || p % 2 == 0) && fPortCount > 0 &&
                        fPorts[fPortCount - 1].lane0Port == p - 1) {
                 fPorts[fPortCount - 1].lane1Port = p;
                 fPorts[fPortCount - 1].lane1CapOff = laneCapOff;
@@ -5837,7 +5854,7 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
     // - Idle (no active tunnels): pure-RAM drainRxRing() above only -> ZERO DMA, ZERO MMIO, ZERO MSI!
     // - Active (tunnel up): lightweight 30s lane-alive check under hardware RX0 mask (zero spurious MSI)
     self->fWatchdogTicks++;
-    if (self->fPhoenix && self->fPhoenixTunnel && self->fPortCount && self->fPorts[0].tunnelActive)
+    if (self->fPhoenix && self->fPath.written && self->fPortCount && self->fPorts[0].tunnelActive)
         self->phoenixCheckBridge(&self->fPorts[0],false);
     self->setProperty("Stage5_WatchdogTicks", (uint64_t)self->fWatchdogTicks, 32);
 
@@ -5977,10 +5994,10 @@ bool OpenUSB4::startPhoenix() {
     if (PE_parse_boot_argn(fn==5?"xyusb4p1":"xyusb4p2",&option,sizeof(option)) && option<0) return false;
     auto mode=phoenix::selectMode(fn,option,fPhoenixTunnel,fPhoenixUSB,fPhoenixDP,network);
     if (mode==phoenix::Mode::invalid) return false;
-    fPhoenixTunnel=mode==phoenix::Mode::pcie;
-    fPhoenixUSB=mode==phoenix::Mode::usb;
-    fPhoenixDP=mode==phoenix::Mode::display;
-    network=mode==phoenix::Mode::network && !PE_parse_boot_argn("-openusb4_nonet",&tunnel,sizeof(tunnel));
+    fPhoenixTunnel=mode==phoenix::Mode::pcie || mode==phoenix::Mode::automatic;
+    fPhoenixUSB=mode==phoenix::Mode::usb || mode==phoenix::Mode::automatic;
+    fPhoenixDP=mode==phoenix::Mode::display || mode==phoenix::Mode::automatic;
+    network=(mode==phoenix::Mode::network || mode==phoenix::Mode::automatic) && !PE_parse_boot_argn("-openusb4_nonet",&tunnel,sizeof(tunnel));
     setProperty("AMDMode",uint64_t(mode),8);
     fUSBHost={};fDPHost={};
     fBar0Map=fPCIDevice->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0,kIOMapInhibitCache);

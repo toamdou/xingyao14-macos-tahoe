@@ -1,4 +1,4 @@
-# 星耀 14 USB4 硬件探测版 0.2.0
+# 星耀 14 USB4 主动管理与硬件探测
 
 基于 OpenUSB4 `f038d2f`。`make test-amd` 生成 `build/OpenUSB4AMD.kext`，单独链接 Phoenix 前端。默认的 `make` 仍生成 Intel 驱动。不要同时加载 XYNHI。`-openusb4_off` 会阻止探测。
 
@@ -14,9 +14,11 @@ R11 内置版不申请 USB4 控制权，不写 PCI 或 MMIO，不创建雷雳总
 
 主动版先用 PDF 作为 SOF，未取得主路由器头时才回退到零 SOF。只在路由器返回有效配置并发现物理端口后发布拓扑。单跳 PCIe 路径先检查四个 Hop、两端适配器和端口配置位，再逐项写入和回读。失败时逆序尝试恢复这七项，无法确认恢复则暂停新隧道。测试覆盖这七项的 21 个读写故障位置。控制权协商、路由器配置和链路绑定不在该回滚范围内。`adapters-enabled` 只说明寄存器读回通过，仍需验证下游 PCI 设备和实际 I/O。只在隔离环境使用可信外设，当前没有设备级授权界面。
 
-`make amd-lab` 单独生成 `build/PhoenixLab/OpenUSB4.kext`，没有装入 R11。与 Intel 版共用类名及 bundle ID，不可同时加载 Intel 版、Apple IOThunderboltFamily、XYNHI 或只读版。只有实验参数 `-xyusb4cm` 才能匹配。要求 D0、BAR0 长度 512 KiB、MSI 索引 1、能力值 3、所有环和中断掩码空闲及两级授权。未经实机验证，请保留正式 EFI。
+`make amd-lab` 单独生成 `build/PhoenixLab/OpenUSB4.kext`，上一版 9533bec 已在 R11 上验证双主路由器启动、授权和枚举。与 Intel 版共用类名及 bundle ID，不可同时加载 Intel 版、Apple IOThunderboltFamily、XYNHI 或只读版。只有实验参数 `-xyusb4cm` 才能匹配。要求 D0、BAR0 长度 512 KiB、MSI 索引 1、能力值 3、所有环和中断掩码空闲及两级授权。自动模式未通过实机验证，保留可启动 EFI。
 
-`xyusb4p1`、`xyusb4p2` 可分别选择固件端口模式，覆盖全局开关。0 仅管理主路由器，1 PCIe，2 USB3，3 DP，4 雷雳网络。全局开关依次为 `-xyusb4pcie`、`-xyusb4usb3`、`-xyusb4dp` 和 `-xyusb4net`，默认关闭。`-openusb4_nonet` 始终禁止网络。每路仅支持一种模式，未实现同口复合扩展坞的动态带宽和 Hop ID 分配或多级路由。
+`xyusb4p1`、`xyusb4p2` 可分别选择固件端口模式，覆盖全局开关。0 仅管理主路由器，1 PCIe，2 USB3，3 DP，4 雷雳网络，5 自动模式。全局开关依次为 `-xyusb4pcie`、`-xyusb4usb3`、`-xyusb4dp` 和 `-xyusb4net`，默认关闭。`-openusb4_nonet` 始终禁止网络。`-xyusb4cm xyusb4p1=5 xyusb4p2=5` 允许双口创建网络接口。主机对端走 XDomain，单跳设备按能力尝试 USB3、DP 和 PCIe。启用 PCIe 会允许外设发起 DMA，只连接可信设备。
+
+星耀两路均以含 0x06 能力的 P2 为主通道、P3 为副通道。自动模式使用独立的链路 Hop ID（复合路径 PCIe 8、USB3 9、DP 10/11），适配器端仍用 8/9。按剩余信用检查分配，逆序释放。AMDActiveProtocols 低三位依次为 PCIe、USB3、DP。模拟测试覆盖组合启停和 DP 失败时 USB3 保留。尚未支持多级路由或动态带宽重分配。
 
 * USB3 处理单跳双向路径、带宽请求与确认、分配和释放。未验证 XHC3/XHC4 下游设备枚举与实际吞吐。
 * DP 处理第一个 DP IN 和检测到 HPD 的 DP OUT、资源操作、能力交换、视频与 AUX 路径及 DPRX 等待。限制为双通道 Gen3、最高 HBR2，尚未验证 GPU 输出路由、单独的显示器插拔或实际出画。未实现 UHBR 和动态带宽模式。

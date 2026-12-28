@@ -58,11 +58,46 @@ static void protocols(bool dp) {
     Mock timeout;timeout.stall=true;timeout.at({0,6,39})=0;
     assert(!start(path,timeout));path.stop(timeout);
 }
+static void dock() {
+    using namespace phoenix;
+    assert(primaryLane(true,2,0xc0) && !primaryLane(true,3,0));
+    assert(primaryLane(false,3,0) && !primaryLane(false,2,0));
+    assert(available(64<<20|12,33)==17 && !available(46<<20|12,33));
+    for (unsigned fault=0,limit=0;fault<=limit;fault++) {
+        Mock m; Protocol usb={},dp={}; Path pci={};
+        m.at({0,6,5})=8|(8<<11);m.at({1,7,5})=8|(8<<11);
+        m.at({0,8,5})=9|(8<<11);m.at({1,9,5})=8|(9<<11);
+        m.at({0,8,36})=m.at({1,9,36})=0x2300;
+        m.at({0,8,39})=1u<<31;m.at({1,9,34})=64;
+        assert(usb.start(m,{6,32},{7,32},1,2,48,false,true,9));
+        unsigned base=m.calls;
+        if(fault) m.fail=base+fault;
+        assert(dp.start(m,{8,32},{9,32},1,2,48,true,true,10,32,true)==!fault);
+        if(!fault) {
+            limit=m.calls-base;
+            auto io=[&](bool w,const Path::Entry &e,unsigned i,uint32_t *v){
+                return m(w,{uint8_t(e.route),uint8_t(e.port),uint16_t(e.offset),
+                       uint8_t(i<4?kUSB4SpaceHops:kUSB4SpacePort),uint8_t(i<4?2:1)},v);
+            };
+            assert(pci.activate(io,1,5,32,48,2,3,32,29,17,true));
+            for(unsigned id=8;id<=11;id++) assert(m.at({1,2,uint16_t(id*2),kUSB4SpaceHops})>>31);
+            assert((m.at({0,8,18,kUSB4SpaceHops})&2047)==11);
+            assert(pci.restore(io));
+        }
+        assert(dp.stop(m) && !m.allocated);
+        assert(m.at({0,1,18,kUSB4SpaceHops})>>31);
+        assert(m.at({0,1,48+USB4_PORT_CS_19})&USB4_PORT_CS_19_PC);
+        assert(usb.stop(m));
+        assert(!m.at({0,1,48+USB4_PORT_CS_19}));
+        for(unsigned id=8;id<=11;id++) assert(!m.at({1,2,uint16_t(id*2),kUSB4SpaceHops}));
+    }
+}
 int main() {
+    dock();
     protocols(false);protocols(true);
     using namespace phoenix;
     assert(selectMode(5,2,0,0,0,0)==Mode::usb && selectMode(6,3,0,0,0,0)==Mode::display);
-    assert(selectMode(5,4,0,0,0,0)==Mode::network && selectMode(5,5,0,0,0,0)==Mode::invalid);
+    assert(selectMode(5,4,0,0,0,0)==Mode::network && selectMode(5,5,0,0,0,0)==Mode::automatic && selectMode(6,6,0,0,0,0)==Mode::invalid);
     assert(selectMode(6,-1,1,0,1,0)==Mode::invalid && selectMode(6,-1,0,0,0,1)==Mode::network);
     assert(irqMask(false)==8 && irqMask(true)==26);
     assert(netRoute(1,1,false) && !netRoute(1,1,true) && !netRoute(0x101,1,false) && !netRoute(0,0,false));

@@ -169,7 +169,7 @@ IOReturn TBNetController::enable(IONetworkInterface *interface) {
     // queue never starts (first TX stalled until the next packet, ~1s ping).
     if (fLinkUp) {
         setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
-                      fActiveMedium, 80000000000ULL);
+                      fActiveMedium, fOwner->networkCapacity());
         setProperty("Stage7_LinkOnEnable", "active");
     } else {
         setLinkStatus(kIONetworkLinkValid, fActiveMedium, 0);
@@ -280,7 +280,7 @@ void TBNetController::applyTsoMtuAndNotify(IONetworkInterface *interface,
 }
 
 bool TBNetController::publishMedia() {
-    // ThunderboltIP links up at 80 Gbps (Gen4 x4). Use the standard Ethernet
+    // Use the platform link ceiling. Use the standard Ethernet
     // autoselect + full-duplex medium so ifconfig/ifmedia reports a valid
     // medium instead of "<unknown type>" and the bridge can go active.
     OSDictionary *dict = OSDictionary::withCapacity(1);
@@ -288,7 +288,7 @@ bool TBNetController::publishMedia() {
         return false;
     }
     const IOMediumType type = kIOMediumEthernetAuto | kIOMediumOptionFullDuplex;
-    IONetworkMedium *m = IONetworkMedium::medium(type, 80000000000ULL, 0, 0);
+    IONetworkMedium *m = IONetworkMedium::medium(type, fOwner->networkCapacity(), 0, 0);
     if (!m || !IONetworkMedium::addMedium(dict, m)) {
         OSSafeReleaseNULL(m);
         dict->release();
@@ -323,7 +323,7 @@ void TBNetController::setLinkUp(bool up) {
                 applyTsoMtuAndNotify(fInterface, true);
             }
             setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
-                          fActiveMedium, 80000000000ULL);
+                          fActiveMedium, fOwner->networkCapacity());
         } else {
             setLinkStatus(kIONetworkLinkValid, fActiveMedium, 0);
         }

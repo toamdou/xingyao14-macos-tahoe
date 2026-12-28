@@ -24,7 +24,7 @@ struct Path {
         return ok;
     }
     template<class IO> bool activate(IO io,unsigned lane,unsigned host,unsigned hc,unsigned uc,
-                                     unsigned up,unsigned device,unsigned dc,unsigned hcr,unsigned dcr) {
+                                     unsigned up,unsigned device,unsigned dc,unsigned hcr,unsigned dcr,bool shared=false) {
         if (written || !lane || !host || !hc || !uc || !up || !device || !dc ||
             lane==host || up==device || !hcr || !dcr || hcr>127 || dcr>127) return false;
         constexpr unsigned off=2*USB4_PCI_HOPID;
@@ -37,9 +37,10 @@ struct Path {
         entries[6]={0,lane,uc+USB4_PORT_CS_19,0,0,{}};
         for (unsigned i=0;i<7;i++) {
             auto &e=entries[i];
-            if (!io(false,e,i,e.saved) || (e.saved[0] & (i==6 ? USB4_PORT_CS_19_PC : 1u<<31))) return false;
+            if (!io(false,e,i,e.saved) || e.saved[0]==~0u ||
+                (i==6 ? bool(e.saved[0]&USB4_PORT_CS_19_PC)!=shared : bool(e.saved[0]>>31))) return false;
         }
-        for (unsigned i=0;i<7;i++) {
+        for (unsigned i=0;i<(shared?6u:7u);i++) {
             auto &e=entries[i];
             uint32_t v[]={e.saved[0],e.saved[1]}, check[2]={};
             if (i<4) usb4BuildHopEntry(v,USB4_PCI_HOPID,uint8_t(e.output),true,e.credits!=0,uint8_t(e.credits),true,!e.credits);

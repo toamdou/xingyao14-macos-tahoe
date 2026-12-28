@@ -272,7 +272,8 @@ bool OpenUSB4::createNetController() {
     if (fPCIDevice) {
         uint8_t dev = fPCIDevice->getDeviceNumber();
         uint8_t fn  = fPCIDevice->getFunctionNumber();
-        if (dev == 0x0dU && fn >= 2U) {
+        if (fPhoenix) locNum=fn-4;
+        else if (dev == 0x0dU && fn >= 2U) {
             // Intel integrated NHI controllers: TDM0 (00:0d.2) -> "1", TDM1 (00:0d.3) -> "2"
             locNum = static_cast<uint32_t>(fn - 1U);
         } else {
@@ -1276,7 +1277,7 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                                   uint16_t receivePath, uint16_t receiveRing) {
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
-    if (fPhoenix && (!fNetEnabled || fSleeping || fPath.written || fProtocol.used ||
+    if (fPhoenix && (!fNetEnabled || fSleeping || fPath.written || fProtocol.used || fDisplay.used ||
         !fPortCount || fXdRoute!=fPorts[0].lane0Port || transmitRing!=1 || receiveRing!=1)) return false;
     if (!fXdUp || lanePort == 0 || nhiPort == 0 || transmitRing == 0 || receiveRing == 0) {
         setProperty("Stage7_ApproveXDomain", "swcm_invalid_args");

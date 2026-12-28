@@ -126,7 +126,7 @@ private:
     IODMACommand *fPhoenixNetMaps[4] = {};
     bool fPhoenixUSB=false, fPhoenixDP=false;
     phoenix::Adapter fUSBHost={},fDPHost={};
-    phoenix::Protocol fProtocol={};
+    phoenix::Protocol fProtocol={}, fDisplay={};
     struct ProtocolIO {
         OpenUSB4 *owner;
         bool operator()(bool write,phoenix::Reg r,uint32_t *words);
@@ -539,6 +539,7 @@ private:
     bool swCmDisconnectXDomain();
 
 public:
+    uint64_t networkCapacity() const {return fPhoenix?40000000000ULL:80000000000ULL;}
     bool init(OSDictionary *dict = nullptr) override;
     IOService *probe(IOService *provider, SInt32 *score) override;
     bool start(IOService *provider) override;
