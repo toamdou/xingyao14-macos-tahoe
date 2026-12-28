@@ -133,6 +133,7 @@ class PhxAMDFB;
 static bool gFbSelfHead2();
 static bool gFbSelfHead3();
 static IOService *phxBacklightCreate(PhxAMDFB *fb);
+static void phxBacklightClearDisplay(IOService *svc);
 static PhxAMDFB *gPhxPanel = nullptr;   // head 0
 static volatile bool gWsAsleep = false; // WindowServer has the displays asleep (kIOWindowServerActiveAttribute 4)
 static thread_call_t gPanelCall = nullptr;
@@ -1875,9 +1876,25 @@ static int phxfb_zerocopy_sysctl SYSCTL_HANDLER_ARGS
 class PhxBacklight : public IODisplayParameterHandler {
     OSDeclareDefaultStructors(PhxBacklight)
     PhxAMDFB *fFB = nullptr;
+    IODisplay *fDisplay = nullptr; // non-owning back-pointer (AppleBacklightExpert pattern)
     uint32_t fLevel = kBlMax;
     const OSSymbol *fProbeBrightSym = nullptr;
     const OSSymbol *fProbeLinearSym = nullptr;
+    void setTopParam(OSDictionary *fallback, const OSSymbol *key, SInt32 val) {
+        if (!key) return;
+        // IODisplay::setProperties passes the single-key sub-dict ({"min","max","value"}) as `params`,
+        // whereas IODisplay::setParameter expects the top-level IODisplayParameters dictionary.
+        if (fDisplay) {
+            OSObject *p = fDisplay->copyProperty(gIODisplayParametersKey);
+            if (OSDictionary *top = OSDynamicCast(OSDictionary, p)) {
+                IODisplay::setParameter(top, key, val);
+                OSSafeReleaseNULL(p);
+                return;
+            }
+            OSSafeReleaseNULL(p);
+        }
+        if (fallback) IODisplay::setParameter(fallback, key, val);
+    }
 public:
     static PhxBacklight *withFramebuffer(PhxAMDFB *fb) {
         PhxBacklight *b = new PhxBacklight;
@@ -1897,6 +1914,7 @@ public:
         IODisplayParameterHandler::free();
     }
     bool setDisplay(IODisplay *display) override {
+        fDisplay = display;
         if (!display) return true;
         OSObject *p = display->copyProperty(gIODisplayParametersKey);
         OSDictionary *cur = OSDynamicCast(OSDictionary, p);
@@ -1930,14 +1948,13 @@ public:
     }
     uint32_t fSets = 0;
     bool doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value) override {
-        // Handle probe conversions purely in IODisplayParameters (1:1 linear <-> user) without touching hardware PWM
+        // Handle probe conversions purely in IODisplayParameters (1:1 linear <-> user) without touching hardware PWM.
+        // Must update the top-level IODisplayParameters dict via fDisplay (not the single-key `params` sub-dict).
         if ((fProbeBrightSym && paramName == fProbeBrightSym) ||
             (fProbeLinearSym && paramName == fProbeLinearSym)) {
             const uint32_t clamped = value > kBlMax ? kBlMax : value;
-            if (params) {
-                if (fProbeBrightSym) IODisplay::setParameter(params, fProbeBrightSym, (SInt32)clamped);
-                if (fProbeLinearSym) IODisplay::setParameter(params, fProbeLinearSym, (SInt32)clamped);
-            }
+            setTopParam(params, fProbeBrightSym, (SInt32)clamped);
+            setTopParam(params, fProbeLinearSym, (SInt32)clamped);
             return true;
         }
         setProperty("PhxLastParam", const_cast<OSSymbol *>(paramName)); setProperty("PhxLastValue", value, 32); setProperty("PhxSets", ++fSets, 32);
@@ -1953,6 +1970,9 @@ public:
         if (paramName == gIODisplayBrightnessKey && value == 0) {
             fFB->displayPower(false);
             fLevel = 0;
+            setTopParam(params, gIODisplayBrightnessKey, 0);
+            setTopParam(params, gIODisplayLinearBrightnessKey, 0);
+            setTopParam(params, gIODisplayUsableLinearBrightnessKey, 0);
             setProperty("PhxDark", fFB->backlightDark());
             return true;
         } else if (paramName == gIODisplayBrightnessKey && value > 0 && fFB->backlightDark()) {
@@ -1960,11 +1980,9 @@ public:
         }
         if (!fFB->backlightSet(value)) return false;
         fLevel = value > kBlMax ? kBlMax : value;
-        if (params) {
-            IODisplay::setParameter(params, gIODisplayBrightnessKey, (SInt32)fLevel);
-            IODisplay::setParameter(params, gIODisplayLinearBrightnessKey, (SInt32)fLevel);
-            IODisplay::setParameter(params, gIODisplayUsableLinearBrightnessKey, (SInt32)fLevel);
-        }
+        setTopParam(params, gIODisplayBrightnessKey, (SInt32)fLevel);
+        setTopParam(params, gIODisplayLinearBrightnessKey, (SInt32)fLevel);
+        setTopParam(params, gIODisplayUsableLinearBrightnessKey, (SInt32)fLevel);
         setProperty("PhxDark", fFB->backlightDark());
         return true;
     }
@@ -1989,6 +2007,12 @@ static IOService *phxBacklightCreate(PhxAMDFB *fb)
     if (!b->attach(fb)) { b->release(); return nullptr; }
     b->registerService();
     return b;
+}
+
+static void phxBacklightClearDisplay(IOService *svc)
+{
+    if (PhxBacklight *b = OSDynamicCast(PhxBacklight, svc))
+        b->setDisplay(nullptr);
 }
 
 // One boot per arming: `nvram phxfb-boot=1` lets the next start take the panel, and start removes the variable and
@@ -2301,7 +2325,11 @@ void PhxAMDFB::stop(IOService *provider)
         OSSafeReleaseNULL(gZcPtMap);
         if (gZcLock) { IOLockFree(gZcLock); gZcLock = nullptr; }
     }
-    if (fBacklight) { fBacklight->terminate(); OSSafeReleaseNULL(fBacklight); }
+    if (fBacklight) {
+        phxBacklightClearDisplay(fBacklight);
+        fBacklight->terminate();
+        OSSafeReleaseNULL(fBacklight);
+    }
     if (fWakeGate) { if (IOWorkLoop *wl = getWorkLoop()) wl->removeEventSource(fWakeGate); OSSafeReleaseNULL(fWakeGate); }
     OSSafeReleaseNULL(fAliasMap);
     OSSafeReleaseNULL(fXMap);

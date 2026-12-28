@@ -319,10 +319,26 @@ int pm4_emit_context_control(pm4_cmdbuf_t *cb, bool load_enable,
 int pm4_emit_clear_state(pm4_cmdbuf_t *cb);
 int pm4_emit_event_write(pm4_cmdbuf_t *cb, uint32_t event_type,
                          uint32_t event_index);
+int pm4_emit_pfp_sync_me(pm4_cmdbuf_t *cb);
 
-/* Flushes & invalidates CB metadata + PS pipeline + L0/L1/L2/GLK/GLV/GLM/GLI
- * caches using the live-verified non-PWS GFX11 sequence (12 dwords total). */
+/* Flushes & invalidates CB/DB/DCC/L1/L2 caches using Mesa 26.2 GFX11 PWS
+ * RELEASE_MEM + ACQUIRE_MEM(PWS CP_PFP) + PFP_SYNC_ME (20 dwords total). */
 int pm4_emit_gfx_flush_cb_db(pm4_cmdbuf_t *cb);
+
+/* Non-PWS memory-fence variant of CB/DB/DCC/L1/L2 flush & wait (19 dwords total):
+ * EVENT_WRITE(FLUSH_AND_INV_CB_META) + RELEASE_MEM(VALUE_32BIT -> fence_va) +
+ * WAIT_REG_MEM(PFP, EQUAL, fence_va, fence_val) + PFP_SYNC_ME. */
+int pm4_emit_gfx_flush_cb_db_mem(pm4_cmdbuf_t *cb, uint64_t fence_va,
+                                 uint32_t fence_val);
+
+/* GFX11 GE Attribute Ring setup with mandatory BOTTOM_OF_PIPE_TS EOP idle wait
+ * before reprogramming 0x31110..0x3111C (Mesa radv_queue.c:616-624; 23 dwords total):
+ * RELEASE_MEM(BOTTOM_OF_PIPE_TS, VALUE_32BIT -> fence_va)(8) +
+ * WAIT_REG_MEM(PFP, MEM_SPACE, EQUAL)(7) +
+ * SET_UCONFIG_REG(0x31110..0x3111C)(6) + PFP_SYNC_ME(2). */
+int pm4_emit_gfx11_attr_ring_eop(pm4_cmdbuf_t *cb, uint64_t attr_va,
+                                 uint32_t attr_size, uint64_t fence_va,
+                                 uint32_t fence_val);
 
 /* Pads a GFX IB to an 8-dword (32-byte) boundary with PKT3_NOP_PAD (0xFFFF1000),
  * matching Mesa ac_gpu_info.c:465 (ib_pad_dw_mask = 0x7). */

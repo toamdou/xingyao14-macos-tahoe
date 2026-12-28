@@ -29,7 +29,7 @@
 #include "PhxNativeABI.h"
 #include "../amd/phx_smu_pm.h"
 
-#define PHX_KEXT_BUILD 74u
+#define PHX_KEXT_BUILD 75u
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -159,15 +159,14 @@ SYSCTL_INT(_debug, OID_AUTO, phx_gfx_ringflush, CTLFLAG_RW | CTLFLAG_LOCKED, &gG
 static int gComputeAcquire = 1;
 SYSCTL_INT(_debug, OID_AUTO, phx_compute_acquire, CTLFLAG_RW | CTLFLAG_LOCKED, &gComputeAcquire, 0,
            "1: emit GFX11 ACQUIRE_MEM (GCR 0xc3b1) before compute INDIRECT_BUFFER packets");
-// debug.phx_gfx_acquire (default 3, Build 73): emit GFX11 CPG ACQUIRE_MEM (GCR 0xc3b1) + PFP_SYNC_ME before GFX IBs.
-// Live Radeon 780M tests proved MTYPE 4 (GL2-cached) + RELEASE_MEM (GL2_WB only) allows CPF/PFP to prefetch stale GL2
-// cache lines from reused GFX IB BOs (even when the IB begins with its own ACQUIRE_MEM), corrupting PM4 packet framing
-// and permanently wedging CP PFP (GRBM=0xA800302C, GRBM2=0x5000000C, CP_STAT=0x80008600, STATUS=0x0).
+// debug.phx_gfx_acquire (default 7, Build 75): emit GFX11 CPG ACQUIRE_MEM (GCR 0xc3b1) + PFP_SYNC_ME before GFX IBs
+// and add GL2_INV to GFX ring RELEASE_MEM so CPF/PFP never prefetches stale GL2 cache lines from reused GFX IB BOs.
 //   bit 0 (1): ACQUIRE_MEM (GCR 0xc3b1: GLI/GLM/GLK/GLV/GL1/GL2 inv+wb)
 //   bit 1 (2): trailing PACKET3_PFP_SYNC_ME (stalls PFP/CPF until ME finishes ACQUIRE_MEM before fetching IB)
-static int gGfxAcquire = 3;
+//   bit 2 (4): set GL2_INV (1u << 20) in GFX ring RELEASE_MEM (0x06703514) for belt-and-suspenders EOP GL2 invalidation
+static int gGfxAcquire = 7;
 SYSCTL_INT(_debug, OID_AUTO, phx_gfx_acquire, CTLFLAG_RW | CTLFLAG_LOCKED, &gGfxAcquire, 0,
-           "GFX pre-IB cache sync (default 3): 1=ACQUIRE_MEM(0xc3b1) 2=PFP_SYNC_ME");
+           "GFX pre-IB cache sync (default 7): 1=ACQUIRE_MEM(0xc3b1) 2=PFP_SYNC_ME 4=REL_GL2_INV");
 static uint32_t gInvMaxUs;
 static IOBufferMemoryDescriptor *gFaultPage;
 static uint32_t gFaultDefApplied;
@@ -621,6 +620,7 @@ private:
     void onIrq(IOInterruptEventSource *src, int count);
     bool ihSetupSwLocked();
     bool ihEnableHwLocked();
+    void ihArmCpEopLocked();
     void ihDisableHwLocked();
     void ihCheckOverflow();
 
@@ -2317,6 +2317,19 @@ IOReturn PhxBringup::adoptQueue(const uint64_t in[6]) {
         faultDefaultOn();
     if (qi == 1 && sleepRef) { sleepRef = false; gfxRelease(); }
     IOLockUnlock(gpuLock);
+    // Build 75: if debug.phx_irq_fence=1 was enabled before phxboot/mesboot powered up GC (leaving cp_r0=0x0),
+    // re-arm CP EOP MSI registers immediately once the GFX queue is adopted (lock order: ihLock -> gfxLock -> smuLock).
+    if (qi == 1 && gIrqFence && ihLock && mmio && !suspended) {
+        IOLockLock(ihLock);
+        if (gIrqFence && mmio && !suspended) {
+            if (!__atomic_load_n(&ihActive, __ATOMIC_ACQUIRE))
+                (void)ihEnableHwLocked();
+            else
+                ihArmCpEopLocked();
+        }
+        IOLockUnlock(ihLock);
+        IOLog("PhxBringup: adoptQueue(gfx): CP EOP MSI armed (cp_r0=0x%x cp_me1=0x%x)\n", ihSavedCpR0, ihSavedCpMe1);
+    }
     IOLog("PhxBringup: adopted %s queue ring=+0x%llx (%llu dw) wptr=%llu doorbell=+0x%llx\n",
           qi ? "gfx" : "compute", ringOff, ringDw, wptr, dbByte);
     return kIOReturnSuccess;
@@ -2754,7 +2767,8 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
     const uint64_t seq = __atomic_add_fetch(&gSeq, 1ull, __ATOMIC_ACQ_REL);
     hwv[vmid - kFirstUserVmid].lastSeq[q.gfx ? 1u : 0u] = seq;
     ringPut(q, k++, 0xC0064900);                                   // RELEASE_MEM, as gfx_v11_0_ring_emit_fence
-    ringPut(q, k++, 0x06603514);                                   // GCR SEQ|GL2_WB|GLM_INV|GLM_WB, CP 3, CACHE_FLUSH_AND_INV_TS, idx 5
+    const uint32_t relOp = (q.gfx && (gGfxAcquire & 4)) ? 0x06703514u : 0x06603514u; // +GL2_INV (bit 20) on GFX
+    ringPut(q, k++, relOp);                                        // GCR SEQ|GL2_WB(|GL2_INV)|GLM_INV|GLM_WB, CP 3, CACHE_FLUSH_AND_INV_TS, idx 5
     const uint32_t relSel = irqFenceActive() ? 0x42000000u : 0x40000000u; // DATA_SEL 2 (64-bit) | INT_SEL 2 (EOP MSI when IRQ active)
     ringPut(q, k++, relSel);
     ringPut(q, k++, static_cast<uint32_t>(fenceMc));
@@ -3476,16 +3490,20 @@ bool PhxBringup::ihEnableHwLocked() {
     wreg(kRegIhRbCntl, tmp | (1u << 31));
     wreg(kRegIhRbCntl, tmp | (1u << 17));
 
-    {
-        GfxGuard awake(this);
-        wreg(kRegCpIntCntlRing0, rreg(kRegCpIntCntlRing0) | kCpIntEopMask);
-        ihSavedCpR0 = rreg(kRegCpIntCntlRing0);
-        wreg(kRegCpMe1Pipe0IntCntl, rreg(kRegCpMe1Pipe0IntCntl) | kCpIntEopMask);
-        ihSavedCpMe1 = rreg(kRegCpMe1Pipe0IntCntl);
-        wreg(kRegCpMe1Pipe1IntCntl, rreg(kRegCpMe1Pipe1IntCntl) | kCpIntEopMask);
-    }
+    ihArmCpEopLocked();
 
     return true;
+}
+
+void PhxBringup::ihArmCpEopLocked() {
+    if (!mmio || suspended)
+        return;
+    GfxGuard awake(this);
+    wreg(kRegCpIntCntlRing0, rreg(kRegCpIntCntlRing0) | kCpIntEopMask);
+    ihSavedCpR0 = rreg(kRegCpIntCntlRing0);
+    wreg(kRegCpMe1Pipe0IntCntl, rreg(kRegCpMe1Pipe0IntCntl) | kCpIntEopMask);
+    ihSavedCpMe1 = rreg(kRegCpMe1Pipe0IntCntl);
+    wreg(kRegCpMe1Pipe1IntCntl, rreg(kRegCpMe1Pipe1IntCntl) | kCpIntEopMask);
 }
 
 void PhxBringup::ihDisableHwLocked() {
@@ -3624,19 +3642,47 @@ int PhxBringup::ringDiag(char *b, size_t n) const {
     }
     uint32_t grbm = 0u, grbm2 = 0u, cpStat = 0u, pfpHdr = 0u, meHdr = 0u;
     uint32_t hqdR = 0u, hqdW = 0u, eng0Ack = 0u, eng1Ack = 0u, eng0Rng = 0u;
-    const bool gcAwake = (mmio && !suspended && !isSleeping && gPm.gfxoffState == 2);
-    if (gcAwake) {
+    // Build 75: hold gfxRef under gfxLock before touching GC MMIO (matches Build 74 gcFaultStat),
+    // and NEVER read stateful CP debug FIFOs (CP_ME_HEADER_DUMP / CP_PFP_HEADER_DUMP) or MES HQD
+    // registers on a healthy running CP — only dump them when a hang/stall (>=1s) is active.
+    bool stalled = (gHangKills > 0);
+    if (!stalled && g.ready && gPend > 0u && g.lastProgress != 0ull) {
+        const uint64_t nowAbs = mach_absolute_time();
+        if (nowAbs > g.lastProgress) {
+            uint64_t stallNs = 0ull;
+            absolutetime_to_nanoseconds(nowAbs - g.lastProgress, &stallNs);
+            if (stallNs >= 1000000000ull)
+                stalled = true;
+        }
+    }
+    bool readLive = false;
+    if (mmio && !suspended && !isSleeping && gfxLock) {
+        IOLockLock(gfxLock);
+        if (!gfxOffAllowed) {
+            gfxRef++;
+            readLive = true;
+        }
+        IOLockUnlock(gfxLock);
+    }
+    if (readLive) {
         grbm = rreg(0x2004u);
         grbm2 = rreg(0x2002u);
         cpStat = rreg(kRegCpStat);
-        meHdr = rreg(kRegCpMeHeaderDump);
-        pfpHdr = rreg(kRegCpPfpHeaderDump);
-        hqdR = rreg(kRegCpGfxHqdRptr);
-        hqdW = rreg(kRegCpGfxHqdWptr);
         eng0Ack = rreg(kRegInvEng0Ack);
         eng1Ack = rreg(kRegInvEng1Ack);
         eng0Rng = rreg(0x292Fu);
+        if (stalled) {
+            meHdr = rreg(kRegCpMeHeaderDump);
+            pfpHdr = rreg(kRegCpPfpHeaderDump);
+            hqdR = rreg(kRegCpGfxHqdRptr);
+            hqdW = rreg(kRegCpGfxHqdWptr);
+        }
+        IOLockLock(gfxLock);
+        if (gfxRef > 0)
+            gfxRef--;
+        IOLockUnlock(gfxLock);
     }
+    const bool gcAwake = readLive;
     return snprintf(
         b, n,
         "gfx(r=%d pend=%u wptr=%llu done=%llu f=%llu old=%llu/v%u) cmp(r=%d pend=%u f=%llu) gc_awake=%d grbm=0x%08x grbm2=0x%08x cp=0x%08x pfp_hdr=0x%08x me_hdr=0x%08x hqd=0x%x/0x%x eng0_ack=0x%08x eng1_ack=0x%08x eng0_rng=0x%08x",
@@ -4838,23 +4884,31 @@ void PhxBringup::gfxoffPolicy() {
     };
     if (queueBusy(gq[0]) || queueBusy(gq[1]))
         return;
-    IOLockLock(gfxLock);
-    if (!gfxOffAllowed && gfxRef == 0) {
-        uint64_t delay, now = mach_absolute_time();
-        const uint64_t lastUse = __atomic_load_n(&gfxLastUse, __ATOMIC_ACQUIRE);
-        nanoseconds_to_absolutetime(static_cast<uint64_t>(gPmGfxoffDelayMs > 0 ? gPmGfxoffDelayMs : 0) * 1000000ull, &delay);
-        if (now > lastUse && (now - lastUse) >= delay) {
-            uint32_t resp = 0, after = 0;
-            if (smuMessage(PHX_PPSMC_AllowGfxOff, 0, &resp, &after) == kIOReturnSuccess && resp == PHX_PPSMC_Result_OK) {
-                gfxOffAllowed = true;
-                gPm.gfxAllows++;
-                gPm.gfxoffState = 1;
-            } else {
-                gPm.errors++;
+    // Build 75: serialize idle check + AllowGfxOff under gpuLock -> gfxLock -> smuLock (matching cgPolicy)
+    // so AllowGfxOff can never race gpuSubmit() writing packets or ringing the doorbell.
+    if (!gpuLock)
+        return;
+    IOLockLock(gpuLock);
+    if (!suspended && !draining && !queueBusy(gq[0]) && !queueBusy(gq[1])) {
+        IOLockLock(gfxLock);
+        if (!gfxOffAllowed && gfxRef == 0) {
+            uint64_t delay, now = mach_absolute_time();
+            const uint64_t lastUse = __atomic_load_n(&gfxLastUse, __ATOMIC_ACQUIRE);
+            nanoseconds_to_absolutetime(static_cast<uint64_t>(gPmGfxoffDelayMs > 0 ? gPmGfxoffDelayMs : 0) * 1000000ull, &delay);
+            if (now > lastUse && (now - lastUse) >= delay) {
+                uint32_t resp = 0, after = 0;
+                if (smuMessage(PHX_PPSMC_AllowGfxOff, 0, &resp, &after) == kIOReturnSuccess && resp == PHX_PPSMC_Result_OK) {
+                    gfxOffAllowed = true;
+                    gPm.gfxAllows++;
+                    gPm.gfxoffState = 1;
+                } else {
+                    gPm.errors++;
+                }
             }
         }
+        IOLockUnlock(gfxLock);
     }
-    IOLockUnlock(gfxLock);
+    IOLockUnlock(gpuLock);
 }
 
 void PhxBringup::pmStep() {
@@ -4939,7 +4993,10 @@ void PhxBringup::cgPolicy() {
     }
     if (want) {
         GfxGuard awake(this);
-        if (cgOn && rreg(kCgRegs[0]) == kCgMgcgOverrideOn) {
+        const bool eopMissing = irqFenceActive() &&
+                                (((ihSavedCpR0 & kCpIntEopMask) != kCpIntEopMask) ||
+                                 ((ihSavedCpMe1 & kCpIntEopMask) != kCpIntEopMask));
+        if (cgOn && !eopMissing && rreg(kCgRegs[0]) == kCgMgcgOverrideOn) {
             IOLockUnlock(gpuLock);
             return;
         }
@@ -4953,7 +5010,16 @@ void PhxBringup::cgPolicy() {
         wreg(kCgRegs[1], kCgCgcgCglsCtrlOn);
         wreg(kCgRegs[2], kCgCgcgCglsCtrlOn);
         wreg(kCgRegs[3], 0x00900100);
-        wreg(kCgRegs[4], rreg(kCgRegs[4]) | 0x003c0000);
+        uint32_t cpR0 = rreg(kCgRegs[4]) | 0x003c0000u;
+        if (irqFenceActive())
+            cpR0 |= kCpIntEopMask;
+        wreg(kCgRegs[4], cpR0);
+        if (irqFenceActive()) {
+            ihSavedCpR0 = rreg(kRegCpIntCntlRing0);
+            wreg(kRegCpMe1Pipe0IntCntl, rreg(kRegCpMe1Pipe0IntCntl) | kCpIntEopMask);
+            ihSavedCpMe1 = rreg(kRegCpMe1Pipe0IntCntl);
+            wreg(kRegCpMe1Pipe1IntCntl, rreg(kRegCpMe1Pipe1IntCntl) | kCpIntEopMask);
+        }
         wreg(kCgRegs[5], rreg(kCgRegs[5]) | 0x2);
         rlcSafeMode(false);
         cgOn = true;

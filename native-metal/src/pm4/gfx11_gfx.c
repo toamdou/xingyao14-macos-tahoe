@@ -661,14 +661,26 @@ int pm4_emit_event_write(pm4_cmdbuf_t *cb, uint32_t event_type,
     return 0;
 }
 
+int pm4_emit_pfp_sync_me(pm4_cmdbuf_t *cb)
+{
+    int rc = gfx_reserve(cb, 2u);
+    if (rc != 0) {
+        return rc;
+    }
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_PFP_SYNC_ME, 0u, 0u));
+    gfx_put(cb, 0u);
+    return 0;
+}
+
 /* Authoritative Mesa 26.2 GFX11 PWS CB+DB+DCC+L1+L2 flush & wait sequence
- * (radv_cs.c:130-165, ac_cmdbuf_cp.c:148-235; 18 dwords total):
+ * (radv_cs.c:130-218, ac_cmdbuf_cp.c:148-235; 20 dwords total):
  *   EVENT_WRITE(FLUSH_AND_INV_CB_META)(2) +
  *   RELEASE_MEM(CACHE_FLUSH_AND_INV_TS_EVENT | SEQ_FORWARD | GLM/GLV/GL1/GL2/GLK | PWS)(8) +
- *   ACQUIRE_MEM(PWS CP_PFP | TS_SELECT | PWS_ENA2 | PWS_ENA)(8). */
+ *   ACQUIRE_MEM(PWS CP_PFP | TS_SELECT | PWS_ENA2 | PWS_ENA)(8) +
+ *   PFP_SYNC_ME(2). */
 int pm4_emit_gfx_flush_cb_db(pm4_cmdbuf_t *cb)
 {
-    int rc = gfx_reserve(cb, 18u);
+    int rc = gfx_reserve(cb, 20u);
     if (rc != 0) {
         return rc;
     }
@@ -709,6 +721,137 @@ int pm4_emit_gfx_flush_cb_db(pm4_cmdbuf_t *cb)
     gfx_put(cb, 0u);
     gfx_put(cb, 0u);
     gfx_put(cb, GFX11_ACQ_POLL_PWS_ENA);
+    gfx_put(cb, 0u);
+
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_PFP_SYNC_ME, 0u, 0u));
+    gfx_put(cb, 0u);
+    return 0;
+}
+
+/* Non-PWS memory-fence CB+DB+DCC+L1+L2 flush & wait sequence (19 dwords total):
+ *   EVENT_WRITE(FLUSH_AND_INV_CB_META)(2) +
+ *   RELEASE_MEM(CACHE_FLUSH_AND_INV_TS_EVENT | SEQ_FORWARD | GCR | VALUE_32BIT)(8) +
+ *   WAIT_REG_MEM(PFP, MEM_SPACE, EQUAL)(7) +
+ *   PFP_SYNC_ME(2). */
+int pm4_emit_gfx_flush_cb_db_mem(pm4_cmdbuf_t *cb, uint64_t fence_va,
+                                 uint32_t fence_val)
+{
+    int rc = gfx_check_cb(cb);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!gfx_va_range_ok(fence_va, 4u) || (fence_va & 3u) != 0u) {
+        return gfx_fail(cb, EINVAL);
+    }
+    rc = gfx_reserve(cb, 19u);
+    if (rc != 0) {
+        return rc;
+    }
+    const uint64_t cva = gfx11_canonical_va(fence_va);
+
+    (void)pm4_emit_event_write(cb, GFX11_EVENT_FLUSH_AND_INV_CB_META, 0u);
+
+    const uint32_t rel_op =
+        (GFX11_EVENT_CACHE_FLUSH_AND_INV_TS & 0x3Fu) |
+        (5u << 8) | /* EVENT_INDEX = EOP TS */
+        GFX11_REL_GCR_GLM_WB |
+        GFX11_REL_GCR_GLM_INV |
+        GFX11_REL_GCR_GLV_INV |
+        GFX11_REL_GCR_GL1_INV |
+        GFX11_REL_GCR_GL2_INV |
+        GFX11_REL_GCR_GL2_WB |
+        GFX11_REL_GCR_SEQ(GFX11_GCR_SEQ_FORWARD) |
+        GFX11_REL_GCR_GLK_WB |
+        GFX11_REL_GCR_GLK_INV;
+    const uint32_t rel_sel =
+        GFX11_REL_DST_SEL(0u) |  /* EOP_DST_SEL_MEM */
+        GFX11_REL_INT_SEL(3u) |  /* EOP_INT_SEL_SEND_DATA_AFTER_WR_CONFIRM */
+        GFX11_REL_DATA_SEL(1u);  /* EOP_DATA_SEL_VALUE_32BIT */
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_RELEASE_MEM, 6u, 0u));
+    gfx_put(cb, rel_op);
+    gfx_put(cb, rel_sel);
+    gfx_put(cb, (uint32_t)cva);
+    gfx_put(cb, (uint32_t)(cva >> 32));
+    gfx_put(cb, fence_val);
+    gfx_put(cb, 0u);
+    gfx_put(cb, 0u);
+
+    /* WAIT_REG_MEM: PFP(1<<8) | MEM_SPACE(1<<4) | EQUAL(3) = 0x113 */
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_WAIT_REG_MEM, 5u, 0u));
+    gfx_put(cb, 0x00000113u);
+    gfx_put(cb, (uint32_t)cva);
+    gfx_put(cb, (uint32_t)(cva >> 32));
+    gfx_put(cb, fence_val);
+    gfx_put(cb, 0xFFFFFFFFu);
+    gfx_put(cb, 4u);
+
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_PFP_SYNC_ME, 0u, 0u));
+    gfx_put(cb, 0u);
+    return 0;
+}
+
+/* GFX11 GE Attribute Ring setup with mandatory BOTTOM_OF_PIPE_TS EOP idle wait
+ * before reprogramming 0x31110..0x3111C (Mesa radv_queue.c:616-624; 23 dwords):
+ *   RELEASE_MEM(BOTTOM_OF_PIPE_TS, VALUE_32BIT -> fence_va)(8) +
+ *   WAIT_REG_MEM(PFP, MEM_SPACE, EQUAL)(7) +
+ *   SET_UCONFIG_REG(0x31110..0x3111C)(6) +
+ *   PFP_SYNC_ME(2). */
+int pm4_emit_gfx11_attr_ring_eop(pm4_cmdbuf_t *cb, uint64_t attr_va,
+                                 uint32_t attr_size, uint64_t fence_va,
+                                 uint32_t fence_val)
+{
+    int rc = gfx_check_cb(cb);
+    if (rc != 0) {
+        return rc;
+    }
+    if ((attr_va & 0xFFFFu) != 0u || (attr_va >> 32) != 0u ||
+        attr_size < 65536u || attr_size > 16u * 1024u * 1024u ||
+        (attr_size & 0xFFFFu) != 0u) {
+        return gfx_fail(cb, EINVAL);
+    }
+    if (!gfx_va_range_ok(fence_va, 4u) || (fence_va & 3u) != 0u) {
+        return gfx_fail(cb, EINVAL);
+    }
+    rc = gfx_reserve(cb, 23u);
+    if (rc != 0) {
+        return rc;
+    }
+    const uint64_t cva = gfx11_canonical_va(fence_va);
+
+    const uint32_t rel_op =
+        (GFX11_EVENT_BOTTOM_OF_PIPE_TS & 0x3Fu) |
+        (5u << 8); /* EVENT_INDEX = EOP TS */
+    const uint32_t rel_sel =
+        GFX11_REL_DST_SEL(0u) |  /* EOP_DST_SEL_MEM */
+        GFX11_REL_INT_SEL(3u) |  /* EOP_INT_SEL_SEND_DATA_AFTER_WR_CONFIRM */
+        GFX11_REL_DATA_SEL(1u);  /* EOP_DATA_SEL_VALUE_32BIT */
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_RELEASE_MEM, 6u, 0u));
+    gfx_put(cb, rel_op);
+    gfx_put(cb, rel_sel);
+    gfx_put(cb, (uint32_t)cva);
+    gfx_put(cb, (uint32_t)(cva >> 32));
+    gfx_put(cb, fence_val);
+    gfx_put(cb, 0u);
+    gfx_put(cb, 0u);
+
+    /* Wait at PFP until EOP fence lands so ME/GE/SPI are 100% idle before 0x31110..0x3111C write. */
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_WAIT_REG_MEM, 5u, 0u));
+    gfx_put(cb, 0x00000113u);
+    gfx_put(cb, (uint32_t)cva);
+    gfx_put(cb, (uint32_t)(cva >> 32));
+    gfx_put(cb, fence_val);
+    gfx_put(cb, 0xFFFFFFFFu);
+    gfx_put(cb, 4u);
+
+    const uint32_t regs[4] = {
+        0x12355123u,                           /* 0x31110 SPI_GS_THROTTLE_CNTL1 */
+        0x0001544Du,                           /* 0x31114 SPI_GS_THROTTLE_CNTL2 */
+        (uint32_t)(attr_va >> 16),             /* 0x31118 SPI_ATTRIBUTE_RING_BASE */
+        ((attr_size >> 16) - 1u) | (1u << 17), /* 0x3111C SPI_ATTRIBUTE_RING_SIZE (L1_POLICY=1) */
+    };
+    (void)pm4_emit_set_uconfig_reg(cb, 0x31110u, regs, 4u);
+
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_PFP_SYNC_ME, 0u, 0u));
     gfx_put(cb, 0u);
     return 0;
 }
@@ -1496,6 +1639,21 @@ int pm4_emit_gfx11_ps_state(pm4_cmdbuf_t *cb, const gfx11_ps_state_t *ps)
     return 0;
 }
 
+/* On GFX9-GFX11, VGT_PRIMITIVE_TYPE (0x30908) MUST be written via
+ * PKT3_SET_UCONFIG_REG_INDEX (0x7A) with index=1 so PFP executes it in lockstep
+ * with DRAW_INDEX_AUTO / DRAW_INDEX_2 / DRAW_INDIRECT / DISPATCH_MESH
+ * (Mesa radv_cmd_buffer.c:3496, 4342). Using PKT3_SET_UCONFIG_REG (0x79) routes
+ * the write through ME asynchronously behind PFP and causes PFP/GE deadlocks
+ * when primitive topologies change across draws or concurrent processes. */
+static inline void gfx_put_vgt_primitive_type(pm4_cmdbuf_t *cb, uint32_t prim_type)
+{
+    const uint32_t prim_reg_dw =
+        ((GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2) | (1u << 28);
+    gfx_put(cb, GFX11_PKT3(GFX11_PKT3_SET_UCONFIG_REG_INDEX, 1u, 0u));
+    gfx_put(cb, prim_reg_dw);
+    gfx_put(cb, prim_type);
+}
+
 /* --------------------------------------------------------------------------
  * Draw call
  * -------------------------------------------------------------------------- */
@@ -1512,12 +1670,12 @@ int pm4_emit_gfx11_draw_index_auto(pm4_cmdbuf_t *cb, uint32_t prim_type,
         return gfx_fail(cb, EINVAL);
     }
 
-    /* VGT_PRIMITIVE_TYPE(3) + NUM_INSTANCES(2) + DRAW_INDEX_AUTO(3) = 8 dw */
+    /* SET_UCONFIG_REG_INDEX(VGT_PRIMITIVE_TYPE)(3) + NUM_INSTANCES(2) + DRAW_INDEX_AUTO(3) = 8 dw */
     rc = gfx_reserve(cb, 8u);
     if (rc != 0) {
         return rc;
     }
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, prim_type);
+    gfx_put_vgt_primitive_type(cb, prim_type);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_NUM_INSTANCES, 0u, 0u));
     gfx_put(cb, instance_count);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_DRAW_INDEX_AUTO, 1u, 0u));
@@ -1551,7 +1709,7 @@ int pm4_emit_gfx11_draw_indexed(pm4_cmdbuf_t *cb, uint32_t prim_type,
         return gfx_fail(cb, EINVAL);
     }
 
-    /* VGT_MULTI_PRIM_IB_RESET_INDX(3) + VGT_PRIMITIVE_TYPE(3) +
+    /* VGT_MULTI_PRIM_IB_RESET_INDX(3) + SET_UCONFIG_REG_INDEX(VGT_PRIMITIVE_TYPE)(3) +
      * SET_UCONFIG_REG_INDEX(VGT_INDEX_TYPE)(3) + NUM_INSTANCES(2) + DRAW_INDEX_2(6) = 17 dw */
     rc = gfx_reserve(cb, 17u);
     if (rc != 0) {
@@ -1562,7 +1720,7 @@ int pm4_emit_gfx11_draw_indexed(pm4_cmdbuf_t *cb, uint32_t prim_type,
         ((GFX11_REG_VGT_INDEX_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2) | (2u << 28);
     (void)pm4_emit_set_context_reg_1(cb, GFX11_REG_VGT_MULTI_PRIM_IB_RESET_INDX,
                                      is_u32 ? 0xFFFFFFFFu : 0xFFFFu);
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, prim_type);
+    gfx_put_vgt_primitive_type(cb, prim_type);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_SET_UCONFIG_REG_INDEX, 1u, 0u));
     gfx_put(cb, idx_reg_dw);
     gfx_put(cb, is_u32 ? GFX11_VGT_INDEX_32 : GFX11_VGT_INDEX_16);
@@ -1625,14 +1783,14 @@ int pm4_emit_gfx11_draw_indirect_ex(pm4_cmdbuf_t *cb, uint32_t prim_type,
         return gfx_fail(cb, EINVAL);
     }
 
-    /* VGT_PRIMITIVE_TYPE(3) + PKT3_SET_BASE(4) + PKT3_DRAW_INDIRECT(5) = 12 dw */
+    /* SET_UCONFIG_REG_INDEX(VGT_PRIMITIVE_TYPE)(3) + PKT3_SET_BASE(4) + PKT3_DRAW_INDIRECT(5) = 12 dw */
     rc = gfx_reserve(cb, 12u);
     if (rc != 0) {
         return rc;
     }
 
     const uint64_t ind_cva = gfx11_canonical_va(indirect_va);
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, prim_type);
+    gfx_put_vgt_primitive_type(cb, prim_type);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_SET_BASE, 2u, 0u));
     gfx_put(cb, 1u);
     gfx_put(cb, (uint32_t)ind_cva);
@@ -1681,7 +1839,7 @@ int pm4_emit_gfx11_draw_indexed_indirect_ex(pm4_cmdbuf_t *cb, uint32_t prim_type
 
     (void)pm4_emit_set_context_reg_1(cb, GFX11_REG_VGT_MULTI_PRIM_IB_RESET_INDX,
                                      is_u32 ? 0xFFFFFFFFu : 0xFFFFu);
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, prim_type);
+    gfx_put_vgt_primitive_type(cb, prim_type);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_SET_UCONFIG_REG_INDEX, 1u, 0u));
     gfx_put(cb, idx_reg_dw);
     gfx_put(cb, is_u32 ? GFX11_VGT_INDEX_32 : GFX11_VGT_INDEX_16);
@@ -1714,12 +1872,12 @@ int pm4_emit_gfx11_dispatch_mesh_direct(pm4_cmdbuf_t *cb,
     if (grid_x == 0u || grid_y == 0u || grid_z == 0u) {
         return 0;
     }
-    /* VGT_PRIMITIVE_TYPE(3) + PKT3_DISPATCH_MESH_DIRECT(5) = 8 dw */
+    /* SET_UCONFIG_REG_INDEX(VGT_PRIMITIVE_TYPE)(3) + PKT3_DISPATCH_MESH_DIRECT(5) = 8 dw */
     rc = gfx_reserve(cb, 8u);
     if (rc != 0) {
         return rc;
     }
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_POINTLIST);
+    gfx_put_vgt_primitive_type(cb, GFX11_PRIM_POINTLIST);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_DISPATCH_MESH_DIRECT, 3u, 0u));
     gfx_put(cb, grid_x);
     gfx_put(cb, grid_y);
@@ -1741,14 +1899,14 @@ int pm4_emit_gfx11_dispatch_mesh_indirect(pm4_cmdbuf_t *cb,
         !gfx_validate_base_sgpr_reg(xyz_dim_sgpr_reg, &xyz_off)) {
         return gfx_fail(cb, EINVAL);
     }
-    /* VGT_PRIMITIVE_TYPE(3) + PKT3_SET_BASE(4) + PKT3_DISPATCH_MESH_INDIRECT_MULTI(9) = 16 dw */
+    /* SET_UCONFIG_REG_INDEX(VGT_PRIMITIVE_TYPE)(3) + PKT3_SET_BASE(4) + PKT3_DISPATCH_MESH_INDIRECT_MULTI(9) = 16 dw */
     rc = gfx_reserve(cb, 16u);
     if (rc != 0) {
         return rc;
     }
     const uint64_t ind_cva = gfx11_canonical_va(indirect_va);
     const uint32_t xyz_en = (xyz_dim_sgpr_reg != 0u) ? 1u : 0u;
-    (void)pm4_emit_set_uconfig_reg_1(cb, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_POINTLIST);
+    gfx_put_vgt_primitive_type(cb, GFX11_PRIM_POINTLIST);
     gfx_put(cb, GFX11_PKT3(GFX11_PKT3_SET_BASE, 2u, 0u));
     gfx_put(cb, 1u);
     gfx_put(cb, (uint32_t)ind_cva);

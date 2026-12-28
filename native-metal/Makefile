@@ -124,6 +124,11 @@ $(BUILD_DIR)/test_coreimage_kernels: tests/test_coreimage_kernels.mm | $(BUILD_D
 
 test-coreimage: $(BUILD_DIR)/test_coreimage_kernels
 
+$(BUILD_DIR)/test_minimize_stress: tests/test_minimize_stress.mm | $(BUILD_DIR)
+	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
+
+test-minimize-stress: $(BUILD_DIR)/test_minimize_stress
+
 $(BUILD_DIR)/bench_radv_vs_native: tests/bench_radv_vs_native.mm | $(BUILD_DIR)
 	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
 

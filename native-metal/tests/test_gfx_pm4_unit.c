@@ -52,8 +52,17 @@ typedef struct {
     uint32_t    n_index_base;
     uint32_t    n_index_buf_size;
     uint32_t    n_ucfg_idx;
+    uint32_t    n_pfp_sync_me;
+    uint32_t    n_wait_reg_mem;
+    uint32_t    n_dispatch_mesh_direct;
+    uint32_t    n_dispatch_mesh_indirect;
+    uint32_t    ucfg_idx_regs[8];
+    uint32_t    ucfg_idx_vals[8];
     uint32_t    last_event_word;
     uint32_t    last_rel_op;
+    uint32_t    last_rel_sel;
+    uint32_t    last_wait_ctrl;
+    uint32_t    last_wait_ref;
     uint32_t    last_acq_ctrl;
     uint32_t    last_acq_poll;
     uint32_t    last_acq_gcr;
@@ -156,7 +165,22 @@ static bool sim_parse(pm4_sim_t *s, const uint32_t *buf, uint32_t len_dw)
                 return false;
             }
             s->n_release_mem++;
-            s->last_rel_op = w[0];
+            s->last_rel_op  = w[0];
+            s->last_rel_sel = w[1];
+            break;
+        case GFX11_PKT3_PFP_SYNC_ME:
+            if (count != 0u || w[0] != 0u) {
+                return false;
+            }
+            s->n_pfp_sync_me++;
+            break;
+        case GFX11_PKT3_WAIT_REG_MEM:
+            if (count != 5u) {
+                return false;
+            }
+            s->n_wait_reg_mem++;
+            s->last_wait_ctrl = w[0];
+            s->last_wait_ref  = w[3];
             break;
         case GFX11_PKT3_ACQUIRE_MEM:
             if (count != 6u) {
@@ -186,9 +210,25 @@ static bool sim_parse(pm4_sim_t *s, const uint32_t *buf, uint32_t len_dw)
             if (count != 1u) {
                 return false;
             }
+            if (s->n_ucfg_idx < 8u) {
+                s->ucfg_idx_regs[s->n_ucfg_idx] = w[0];
+                s->ucfg_idx_vals[s->n_ucfg_idx] = w[1];
+            }
             s->n_ucfg_idx++;
             s->last_ucfg_idx_reg = w[0];
             s->last_ucfg_idx_val = w[1];
+            break;
+        case GFX11_PKT3_DISPATCH_MESH_DIRECT:
+            if (count != 3u) {
+                return false;
+            }
+            s->n_dispatch_mesh_direct++;
+            break;
+        case GFX11_PKT3_DISPATCH_MESH_INDIRECT_MULTI:
+            if (count != 7u) {
+                return false;
+            }
+            s->n_dispatch_mesh_indirect++;
             break;
         case GFX11_PKT3_DRAW_INDEX_2:
             if (count != 4u) {
@@ -360,7 +400,7 @@ static void test_flush_cb_db(void)
 
     pm4_init(&cb, buf, 32u);
     CHECK(pm4_emit_gfx_flush_cb_db(&cb) == 0);
-    CHECK(cb.len_dw == 18u);
+    CHECK(cb.len_dw == 20u);
 
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
@@ -369,22 +409,78 @@ static void test_flush_cb_db(void)
     CHECK(buf[1] == GFX11_EVENT_FLUSH_AND_INV_CB_META);
     CHECK(sim.n_release_mem == 1u);
     CHECK(sim.n_acquire_mem == 1u);
+    CHECK(sim.n_pfp_sync_me == 1u);
     CHECK((buf[3] & GFX11_REL_PWS_ENABLE) != 0u);
     CHECK((buf[3] & 0x3Fu) == GFX11_EVENT_CACHE_FLUSH_AND_INV_TS);
     CHECK((buf[11] & GFX11_ACQ_PWS_ENA2) != 0u);
     CHECK((buf[16] & GFX11_ACQ_POLL_PWS_ENA) != 0u);
+    CHECK(buf[18] == GFX11_PKT3(GFX11_PKT3_PFP_SYNC_ME, 0u, 0u));
+    CHECK(buf[19] == 0u);
 
-    /* All-or-nothing ENOBUFS at 17 dwords */
-    pm4_init(&cb, buf, 17u);
+    /* All-or-nothing ENOBUFS at 19 dwords */
+    pm4_init(&cb, buf, 19u);
     CHECK(pm4_emit_gfx_flush_cb_db(&cb) == -ENOBUFS);
     CHECK(cb.len_dw == 0u);
 
-    /* pm4_pad_ib_8dw: pads 18 -> 24 dwords with PKT3_NOP_PAD, noop at 24 */
+    /* Non-PWS memory-fence flush variant (19 dwords) */
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx_flush_cb_db_mem(&cb, 0x0000800100001000ULL, 0x12345678u) == 0);
+    CHECK(cb.len_dw == 19u);
+    sim_reset(&sim);
+    CHECK(sim_parse(&sim, buf, cb.len_dw));
+    CHECK(sim.n_event_write == 1u);
+    CHECK(sim.n_release_mem == 1u);
+    CHECK((sim.last_rel_op & GFX11_REL_PWS_ENABLE) == 0u);
+    CHECK(sim.last_rel_sel == 0x23000000u);
+    CHECK(sim.n_wait_reg_mem == 1u);
+    CHECK(sim.last_wait_ctrl == 0x00000113u);
+    CHECK(sim.last_wait_ref == 0x12345678u);
+    CHECK(sim.n_pfp_sync_me == 1u);
+    pm4_init(&cb, buf, 18u);
+    CHECK(pm4_emit_gfx_flush_cb_db_mem(&cb, 0x0000800100001000ULL, 1u) == -ENOBUFS);
+    CHECK(cb.len_dw == 0u);
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx_flush_cb_db_mem(&cb, 0x0000800100001002ULL, 1u) == -EINVAL);
+
+    /* GFX11 attribute ring setup with mandatory BOTTOM_OF_PIPE_TS EOP wait (23 dwords) */
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx11_attr_ring_eop(&cb, 0x00010000ULL, 0x00100000u,
+                                       0x0000800100002000ULL, 0xCAFEBABEu) == 0);
+    CHECK(cb.len_dw == 23u);
+    sim_reset(&sim);
+    CHECK(sim_parse(&sim, buf, cb.len_dw));
+    CHECK(sim.n_release_mem == 1u);
+    CHECK((sim.last_rel_op & 0x3Fu) == GFX11_EVENT_BOTTOM_OF_PIPE_TS);
+    CHECK(((sim.last_rel_op >> 8) & 0xFu) == 5u);
+    CHECK((sim.last_rel_op & GFX11_REL_PWS_ENABLE) == 0u);
+    CHECK(sim.last_rel_sel == 0x23000000u);
+    CHECK(sim.n_wait_reg_mem == 1u);
+    CHECK(sim.last_wait_ctrl == 0x00000113u);
+    CHECK(sim.last_wait_ref == 0xCAFEBABEu);
+    CHECK(sim.n_pfp_sync_me == 1u);
+    CHECK(buf[15] == GFX11_PKT3(GFX11_PKT3_SET_UCONFIG_REG, 4u, 0u));
+    CHECK(buf[16] == ((0x31110u - GFX11_UCONFIG_REG_OFFSET) >> 2));
+    CHECK(buf[17] == 0x12355123u);
+    CHECK(buf[18] == 0x0001544Du);
+    CHECK(buf[19] == 0x00000001u);
+    CHECK(buf[20] == (0x0000000Fu | (1u << 17)));
+    pm4_init(&cb, buf, 22u);
+    CHECK(pm4_emit_gfx11_attr_ring_eop(&cb, 0x00010000ULL, 0x00100000u,
+                                       0x0000800100002000ULL, 1u) == -ENOBUFS);
+    CHECK(cb.len_dw == 0u);
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx11_attr_ring_eop(&cb, 0x00010004ULL, 0x00100000u,
+                                       0x0000800100002000ULL, 1u) == -EINVAL);
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx11_attr_ring_eop(&cb, 0x00010000ULL, 0x00100000u,
+                                       0x0000800100002002ULL, 1u) == -EINVAL);
+
+    /* pm4_pad_ib_8dw: pads 20 -> 24 dwords with PKT3_NOP_PAD, noop at 24 */
     pm4_init(&cb, buf, 32u);
     CHECK(pm4_emit_gfx_flush_cb_db(&cb) == 0);
     CHECK(pm4_pad_ib_8dw(&cb) == 0);
     CHECK(cb.len_dw == 24u);
-    for (uint32_t i = 18u; i < 24u; ++i) {
+    for (uint32_t i = 20u; i < 24u; ++i) {
         CHECK(buf[i] == GFX11_PKT3_NOP_PAD);
     }
     CHECK(pm4_pad_ib_8dw(&cb) == 0);
@@ -393,7 +489,7 @@ static void test_flush_cb_db(void)
     pm4_init(&cb, buf, 23u);
     CHECK(pm4_emit_gfx_flush_cb_db(&cb) == 0);
     CHECK(pm4_pad_ib_8dw(&cb) == -ENOBUFS);
-    CHECK(cb.len_dw == 18u);
+    CHECK(cb.len_dw == 20u);
 }
 
 static void test_preamble(void)
@@ -435,7 +531,8 @@ static void test_preamble(void)
     CHECK_CTX(sim, GFX11_REG_PA_CL_GB_HORZ_DISC_ADJ, 0x3F800000u);
     CHECK_CTX(sim, GFX11_REG_VGT_PRIMITIVEID_EN, 0u);
     CHECK_CTX(sim, GFX11_REG_CB_FDCC_CONTROL, GFX11_CB_FDCC_DISABLE_CONST_SINGLE);
-    CHECK_UCFG(sim, GFX11_REG_GE_MULTI_PRIM_IB_RESET_EN, GFX11_GE_RESET_DISABLE_FOR_AUTO_INDEX);
+    CHECK_UCFG(sim, GFX11_REG_GE_MULTI_PRIM_IB_RESET_EN,
+               GFX11_GE_RESET_EN | GFX11_GE_RESET_DISABLE_FOR_AUTO_INDEX);
     CHECK_UCFG(sim, GFX11_REG_GE_STEREO_CNTL, 0u);
     CHECK_SH(sim, GFX11_REG_SPI_SHADER_PGM_RSRC3_PS,
              GFX11_RSRC3_PS_CU_EN(0xFFFFu) | GFX11_RSRC3_PS_WAVE_LIMIT(0x3Fu) |
@@ -710,16 +807,45 @@ static void test_ngg_and_ps_and_draw(void)
     CHECK(pm4_emit_gfx11_ps_state(&cb, &ps) == -ENOBUFS);
     CHECK(cb.len_dw == 0u);
 
-    /* Draw */
+    /* Draw: VGT_PRIMITIVE_TYPE MUST use PKT3_SET_UCONFIG_REG_INDEX (0x7A, idx=1), NEVER 0x79 */
     pm4_init(&cb, buf, 16u);
     CHECK(pm4_emit_gfx11_draw_index_auto(&cb, GFX11_PRIM_TRILIST, 3u, 1u) == 0);
     CHECK(cb.len_dw == 8u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_UCFG(sim, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_TRILIST);
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 1u);
+    CHECK(sim.ucfg_idx_regs[0] ==
+          (((GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_TRILIST);
     CHECK(sim.n_num_instances == 1u && sim.last_instances == 1u);
     CHECK(sim.n_draw_auto == 1u && sim.last_verts == 3u &&
           sim.last_draw_init == GFX11_DI_SRC_SEL_AUTO_INDEX);
+
+    /* Mesh direct & indirect must also use SET_UCONFIG_REG_INDEX (idx=1) for VGT_PRIMITIVE_TYPE */
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx11_dispatch_mesh_direct(&cb, 4u, 2u, 1u) == 0);
+    CHECK(cb.len_dw == 8u);
+    sim_reset(&sim);
+    CHECK(sim_parse(&sim, buf, cb.len_dw));
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 1u);
+    CHECK(sim.ucfg_idx_regs[0] ==
+          (((GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_POINTLIST);
+    CHECK(sim.n_dispatch_mesh_direct == 1u);
+
+    pm4_init(&cb, buf, 32u);
+    CHECK(pm4_emit_gfx11_dispatch_mesh_indirect(&cb, 0x0000800100100004ULL, 0u) == 0);
+    CHECK(cb.len_dw == 16u);
+    sim_reset(&sim);
+    CHECK(sim_parse(&sim, buf, cb.len_dw));
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 1u);
+    CHECK(sim.ucfg_idx_regs[0] ==
+          (((GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_POINTLIST);
+    CHECK(sim.n_dispatch_mesh_indirect == 1u);
 
     /* Negative tests */
     gs.num_user_data = 17u;
@@ -1174,13 +1300,16 @@ static void test_draw_indexed(void)
     pm4_init(&cb, buf, 32u);
     CHECK(pm4_emit_gfx11_draw_indexed(&cb, GFX11_PRIM_TRILIST, true,
                                       0x0000800123450004ULL, 120u, 36u, 3u) == 0);
-    CHECK(cb.len_dw == 14u);
+    CHECK(cb.len_dw == 17u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_UCFG(sim, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_TRILIST);
-    CHECK(sim.n_ucfg_idx == 1u);
-    CHECK(sim.last_ucfg_idx_reg == (((0x3090Cu - 0x30000u) >> 2) | (2u << 28)));
-    CHECK(sim.last_ucfg_idx_val == GFX11_VGT_INDEX_32);
+    CHECK_CTX(sim, GFX11_REG_VGT_MULTI_PRIM_IB_RESET_INDX, 0xFFFFFFFFu);
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 2u);
+    CHECK(sim.ucfg_idx_regs[0] == (((0x30908u - 0x30000u) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_TRILIST);
+    CHECK(sim.ucfg_idx_regs[1] == (((0x3090Cu - 0x30000u) >> 2) | (2u << 28)));
+    CHECK(sim.ucfg_idx_vals[1] == GFX11_VGT_INDEX_32);
     CHECK(sim.n_num_instances == 1u && sim.last_instances == 3u);
     CHECK(sim.n_draw_indexed == 1u);
     CHECK(sim.last_idx_max == 120u);
@@ -1193,11 +1322,16 @@ static void test_draw_indexed(void)
     pm4_reset(&cb);
     CHECK(pm4_emit_gfx11_draw_indexed(&cb, GFX11_PRIM_TRISTRIP, false,
                                       0x0000800000001002ULL, 6u, 6u, 1u) == 0);
+    CHECK(cb.len_dw == 17u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
+    CHECK_CTX(sim, GFX11_REG_VGT_MULTI_PRIM_IB_RESET_INDX, 0xFFFFu);
+    CHECK(sim.n_ucfg_idx == 2u);
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_TRISTRIP);
     CHECK(sim.last_ucfg_idx_val == GFX11_VGT_INDEX_16);
     CHECK(buf[3] == GFX11_PKT3(0x7Au, 1u, 0u));
-    CHECK(buf[8] == GFX11_PKT3(0x27u, 4u, 0u));
+    CHECK(buf[6] == GFX11_PKT3(0x7Au, 1u, 0u));
+    CHECK(buf[11] == GFX11_PKT3(0x27u, 4u, 0u));
 
     /* Negative tests: alignment, max < count, zero count, zero VA, ENOBUFS */
     pm4_reset(&cb);
@@ -1482,10 +1616,14 @@ static void test_tiled_color_and_image_srd(void)
     id_bad.swizzle_mode = 32u;
     CHECK(gfx11_make_image2d_srd(img, &id_bad) == -EINVAL);
     id_bad = id_r;
-    id_bad.tile_swizzle = 0x02u;
+    id_bad.tile_swizzle = 0x10000u;
     CHECK(gfx11_make_image2d_srd(img, &id_bad) == -EINVAL);
     id_bad = id_r;
-    id_bad.base_va = 0x0000800300010800ULL;
+    id_bad.base_va = 0x0000800300010100ULL;
+    id_bad.tile_swizzle = 0x01u;
+    CHECK(gfx11_make_image2d_srd(img, &id_bad) == -EINVAL);
+    id_bad = id_r;
+    id_bad.base_va = 0x0000800300010080ULL;
     CHECK(gfx11_make_image2d_srd(img, &id_bad) == -EINVAL);
     id_bad = id_arr;
     id_bad.array_layers = 0u;
@@ -1713,13 +1851,13 @@ static void test_rbplus_state(void)
     CHECK_CTX(sim, GFX11_REG_SX_BLEND_OPT_EPSILON, GFX11_SX_EPSILON_EXACT);
     CHECK_CTX(sim, GFX11_REG_SX_BLEND_OPT_CONTROL, 0u);
 
-    /* RGBA16_FLOAT + FP16_ABGR (64bpp, no downconvert) */
+    /* RGBA16_FLOAT + FP16_ABGR (64bpp, no downconvert -> RB+ defaults 0 to 32_R) */
     pm4_reset(&cb);
     CHECK(pm4_emit_gfx11_rbplus_state(&cb, true, GFX11_FMT_RGBA16_FLOAT,
                                       GFX11_SPI_COL0_FP16_ABGR, 0xFu) == 0);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_CTX(sim, GFX11_REG_SX_PS_DOWNCONVERT, GFX11_SX_RT_EXPORT_NO_CONVERSION);
+    CHECK_CTX(sim, GFX11_REG_SX_PS_DOWNCONVERT, GFX11_SX_RT_EXPORT_32_R);
     CHECK_CTX(sim, GFX11_REG_SX_BLEND_OPT_EPSILON, GFX11_SX_EPSILON_EXACT);
     CHECK_CTX(sim, GFX11_REG_SX_BLEND_OPT_CONTROL, 0u);
 
@@ -1729,7 +1867,7 @@ static void test_rbplus_state(void)
                                       GFX11_SPI_COL0_SINT16_ABGR, 0xFu) == 0);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_CTX(sim, GFX11_REG_SX_PS_DOWNCONVERT, GFX11_SX_RT_EXPORT_NO_CONVERSION);
+    CHECK_CTX(sim, GFX11_REG_SX_PS_DOWNCONVERT, GFX11_SX_RT_EXPORT_32_R);
     CHECK_CTX(sim, GFX11_REG_SX_BLEND_OPT_EPSILON, GFX11_SX_EPSILON_EXACT);
 
     /* Write mask RGB-only, A-only, none, and SPI_SHADER_ZERO */
@@ -1988,7 +2126,7 @@ static void test_msaa_state_and_depth(void)
            GFX11_PA_SC_AA_COVERED_CENTROID_IS_CENTER));
     pm4_init(&cb, buf, 64u);
     CHECK(pm4_emit_gfx11_msaa_state(&cb, 8u) == 0);
-    CHECK(cb.len_dw == 28u);
+    CHECK(cb.len_dw == 32u);
     CHECK(gfx11_pa_sc_aa_config_for_samples(16u) == 0u);
 
     pm4_init(&cb, buf, 64u);
@@ -2043,7 +2181,10 @@ static void test_draw_indirect(void)
     CHECK(cb.len_dw == 12u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_UCFG(sim, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_TRILIST);
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 1u);
+    CHECK(sim.ucfg_idx_regs[0] == (((0x30908u - 0x30000u) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_TRILIST);
     CHECK(sim.n_set_base == 1u && sim.last_base_idx == 1u);
     CHECK(sim.last_base_lo == 0x00100004u && sim.last_base_hi == 0xFFFF8001u);
     CHECK(sim.n_draw_indirect == 1u);
@@ -2056,11 +2197,16 @@ static void test_draw_indirect(void)
     CHECK(pm4_emit_gfx11_draw_indexed_indirect(&cb, GFX11_PRIM_TRISTRIP, true,
                                                0x0000800100200004ULL, 512u,
                                                0x0000800100300008ULL, 0u, false) == 0);
-    CHECK(cb.len_dw == 20u);
+    CHECK(cb.len_dw == 23u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
-    CHECK_UCFG(sim, GFX11_REG_VGT_PRIMITIVE_TYPE, GFX11_PRIM_TRISTRIP);
-    CHECK(sim.n_ucfg_idx == 1u && sim.last_ucfg_idx_val == GFX11_VGT_INDEX_32);
+    CHECK_CTX(sim, GFX11_REG_VGT_MULTI_PRIM_IB_RESET_INDX, 0xFFFFFFFFu);
+    CHECK(!sim.ucfg[(GFX11_REG_VGT_PRIMITIVE_TYPE - GFX11_UCONFIG_REG_OFFSET) >> 2].seen);
+    CHECK(sim.n_ucfg_idx == 2u);
+    CHECK(sim.ucfg_idx_regs[0] == (((0x30908u - 0x30000u) >> 2) | (1u << 28)));
+    CHECK(sim.ucfg_idx_vals[0] == GFX11_PRIM_TRISTRIP);
+    CHECK(sim.ucfg_idx_regs[1] == (((0x3090Cu - 0x30000u) >> 2) | (2u << 28)));
+    CHECK(sim.last_ucfg_idx_val == GFX11_VGT_INDEX_32);
     CHECK(sim.n_index_base == 1u && sim.last_idx_lo == 0x00200004u && sim.last_idx_hi == 0xFFFF8001u);
     CHECK(sim.n_index_buf_size == 1u && sim.last_idx_buf_size == 512u);
     CHECK(sim.n_set_base == 1u && sim.last_base_lo == 0x00300008u && sim.last_base_hi == 0xFFFF8001u);
@@ -2094,7 +2240,7 @@ static void test_draw_indirect(void)
                                                   0x0000800100200004ULL, 512u,
                                                   0x0000800100300008ULL,
                                                   0u, 0xB23Cu) == 0);
-    CHECK(cb.len_dw == 20u);
+    CHECK(cb.len_dw == 23u);
     sim_reset(&sim);
     CHECK(sim_parse(&sim, buf, cb.len_dw));
     CHECK(sim.n_draw_idx_indirect == 1u);

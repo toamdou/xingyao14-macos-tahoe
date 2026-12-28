@@ -216,19 +216,19 @@ while :; do
   if [[ "$gpucap_target" != "$last_gpucap" || "$woke" -eq 1 ]] && sysctl -n debug.phx_pm_mode >/dev/null 2>&1; then
     case "$gpucap_target" in
       auto:ac)
-        sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=50 >/dev/null 2>&1 || true
+        sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=100 >/dev/null 2>&1 || true
         ;;
       auto:boot)
-        sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=80 >/dev/null 2>&1 || true
+        sysctl -w debug.phx_pm_mode=0 debug.phx_pm_gfx_max=0 debug.phx_pm_gfxoff_delay_ms=100 >/dev/null 2>&1 || true
         ;;
       auto:batt)
-        sysctl -w debug.phx_pm_gfx_max=1200 debug.phx_pm_mode=2 debug.phx_pm_gfxoff_delay_ms=30 >/dev/null 2>&1 || true
+        sysctl -w debug.phx_pm_gfx_max=1200 debug.phx_pm_mode=2 debug.phx_pm_gfxoff_delay_ms=60 >/dev/null 2>&1 || true
         ;;
       eco)
-        sysctl -w debug.phx_pm_gfx_max=1200 debug.phx_pm_mode=2 debug.phx_pm_gfxoff_delay_ms=40 >/dev/null 2>&1 || true
+        sysctl -w debug.phx_pm_gfx_max=1200 debug.phx_pm_mode=2 debug.phx_pm_gfxoff_delay_ms=60 >/dev/null 2>&1 || true
         ;;
       silent)
-        sysctl -w debug.phx_pm_gfx_max=800 debug.phx_pm_mode=1 debug.phx_pm_gfxoff_delay_ms=30 >/dev/null 2>&1 || true
+        sysctl -w debug.phx_pm_gfx_max=800 debug.phx_pm_mode=1 debug.phx_pm_gfxoff_delay_ms=50 >/dev/null 2>&1 || true
         ;;
       max)
         sysctl -w debug.phx_pm_gfx_max=2700 debug.phx_pm_mode=0 debug.phx_pm_gfxoff_delay_ms=100 >/dev/null 2>&1 || true
@@ -444,14 +444,33 @@ while :; do
   fi
 
   # ---- 11. Opt-in IH v6.0 Hardware MSI Fence Wakeup (ctl/irq-fence: 0 | 1) ----
+  # Self-heals cold-boot race: if phxcppcd applied debug.phx_irq_fence=1 before phxboot.sh powered up GC
+  # (leaving cp_r0=0x0 / cp_me1=0x0), re-apply once GC/PM is live (PhxBringup Build 75+ also auto-arms inside adoptQueue).
   if [[ -r "${CTL}/irq-fence" ]] && sysctl -n debug.phx_irq_fence >/dev/null 2>&1; then
     irq_req=""
     read -r irq_req < "${CTL}/irq-fence" || true
     case "$irq_req" in
-      0|1)
-        if [[ "$irq_req" != "$last_irq_fence" || "$woke" -eq 1 ]]; then
-          sysctl -w "debug.phx_irq_fence=${irq_req}" >/dev/null 2>&1 || true
-          last_irq_fence="$irq_req"
+      0)
+        if [[ "$last_irq_fence" != "0" || "$woke" -eq 1 ]]; then
+          sysctl -w debug.phx_irq_fence=0 >/dev/null 2>&1 || true
+          last_irq_fence="0"
+        fi
+        ;;
+      1)
+        irq_need=0
+        if [[ "$last_irq_fence" != "1" || "$woke" -eq 1 ]]; then
+          irq_need=1
+        elif [[ $((tick % 5)) -eq 0 ]]; then
+          irq_chk="$(sysctl -n debug.phx_irq_stat 2>/dev/null || true)"
+          if [[ "$irq_chk" == *"cp_r0=0x0"* || "$irq_chk" == *"cp_me1=0x0"* ]]; then
+            # Only retry once GC/queues are live (avoid slamming GC while still unpowered)
+            pm_up="$(sysctl -n debug.phx_pm_updates 2>/dev/null || echo 0)"
+            [[ "$pm_up" =~ ^[0-9]+$ && "$pm_up" -gt 0 ]] && irq_need=1
+          fi
+        fi
+        if [[ "$irq_need" -eq 1 ]]; then
+          sysctl -w debug.phx_irq_fence=1 >/dev/null 2>&1 || true
+          last_irq_fence="1"
         fi
         ;;
     esac
@@ -574,59 +593,33 @@ while :; do
     esac
   fi
 
-  # ---- 14. Zero-GFXOFF GPU Hang Flight Recorder ----
-  # Captures CP/GRBM/PFP/ME/IH/VCN registers to persistent disk ONLY when kills increments
-  # or a GFX/Compute ring accumulates >= 16 pending fences, so even a forced reboot retains
-  # exact wedge diagnostics. debug.phx_hang_stat and debug.phx_ring_diag NEVER wake GFXOFF;
-  # debug.phx_gcfault_stat is queried ONLY when gc_awake=1.
+  # ---- 14. Zero-MMIO GPU Hang Flight Recorder ----
+  # Polls ONLY debug.phx_hang_stat (pure RAM read, ZERO GC MMIO!) on healthy ticks.
+  # NEVER poll debug.phx_ring_diag every 2s on a running CP: reading stateful CP debug FIFOs
+  # (CP_ME_HEADER_DUMP / CP_PFP_HEADER_DUMP) & HQD regs during active GFX/GFXOFF transitions
+  # risks CP bus wedges. Only snapshot debug.phx_ring_diag / irq / vcn / gcfault when kills increments.
   if [[ "$woke" -eq 0 ]]; then
     fr_hang="$(sysctl -n debug.phx_hang_stat 2>/dev/null || true)"
-    fr_ring="$(sysctl -n debug.phx_ring_diag 2>/dev/null || true)"
     if [[ -n "$fr_hang" ]]; then
       fr_kills="${fr_hang#kills=}"
       fr_kills="${fr_kills%% *}"
       [[ "$fr_kills" =~ ^[0-9]+$ ]] || fr_kills=0
-      fr_gpend=0
-      fr_cpend=0
-      fr_awake=0
-      if [[ "$fr_ring" == *"gfx("* ]]; then
-        _tmp="${fr_ring#*gfx(}"
-        _tmp="${_tmp#*)}"
-        _gpart="${fr_ring#*gfx(}"
-        _gpart="${_gpart%%)*}"
-        if [[ "$_gpart" == *"pend="* ]]; then
-          fr_gpend="${_gpart#*pend=}"
-          fr_gpend="${fr_gpend%% *}"
-          [[ "$fr_gpend" =~ ^[0-9]+$ ]] || fr_gpend=0
-        fi
-        if [[ "$fr_ring" == *"cmp("* ]]; then
-          _cpart="${fr_ring#*cmp(}"
-          _cpart="${_cpart%%)*}"
-          if [[ "$_cpart" == *"pend="* ]]; then
-            fr_cpend="${_cpart#*pend=}"
-            fr_cpend="${fr_cpend%% *}"
-            [[ "$fr_cpend" =~ ^[0-9]+$ ]] || fr_cpend=0
-          fi
-        fi
-        [[ "$fr_ring" == *"gc_awake=1"* ]] && fr_awake=1
-      fi
       fr_reason=""
       if [[ -n "$last_hang_kills" && "$fr_kills" -gt "$last_hang_kills" ]]; then
         fr_reason="kills:${last_hang_kills}->${fr_kills}"
-      elif [[ ( "$fr_gpend" -ge 16 || "$fr_cpend" -ge 16 ) && $((now_ts - last_flight_ts)) -ge 10 ]]; then
-        fr_reason="pend:gfx=${fr_gpend},cmp=${fr_cpend}"
       fi
       last_hang_kills="$fr_kills"
-      if [[ -n "$fr_reason" ]]; then
+      if [[ -n "$fr_reason" && $((now_ts - last_flight_ts)) -ge 2 ]]; then
         last_flight_ts="$now_ts"
         if [[ -f "$FLIGHT_LOG" ]]; then
           fr_sz="$(stat -f '%z' "$FLIGHT_LOG" 2>/dev/null || echo 0)"
           [[ "$fr_sz" -gt 262144 ]] && mv -f "$FLIGHT_LOG" "${FLIGHT_LOG}.1" 2>/dev/null || true
         fi
+        fr_ring="$(sysctl -n debug.phx_ring_diag 2>/dev/null || true)"
         fr_irq="$(sysctl -n debug.phx_irq_stat 2>/dev/null || true)"
         fr_vcn="$(sysctl -n debug.phxvcn_stat 2>/dev/null || true)"
         fr_fault="(skipped:gc_awake=0)"
-        [[ "$fr_awake" -eq 1 ]] && fr_fault="$(sysctl -n debug.phx_gcfault_stat 2>/dev/null || true)"
+        [[ "$fr_ring" == *"gc_awake=1"* ]] && fr_fault="$(sysctl -n debug.phx_gcfault_stat 2>/dev/null || true)"
         {
           printf '=== [%s] FLIGHT_RECORDER reason=%s src=%s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$fr_reason" "$src"
           printf 'hang:  %s\n' "$fr_hang"

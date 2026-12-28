@@ -63,6 +63,12 @@ extern "C" {
 #define GFX11_PKT3_CONTEXT_CONTROL      0x28u
 #define GFX11_PKT3_DRAW_INDEX_AUTO      0x2Du
 #define GFX11_PKT3_NUM_INSTANCES        0x2Fu
+#ifndef GFX11_PKT3_WAIT_REG_MEM
+#define GFX11_PKT3_WAIT_REG_MEM         0x3Cu
+#endif
+#ifndef GFX11_PKT3_PFP_SYNC_ME
+#define GFX11_PKT3_PFP_SYNC_ME          0x42u
+#endif
 #define GFX11_PKT3_EVENT_WRITE          0x46u
 #define GFX11_PKT3_DISPATCH_MESH_INDIRECT_MULTI 0x4Cu
 #define GFX11_PKT3_DISPATCH_MESH_DIRECT 0x4Eu
@@ -513,6 +519,10 @@ extern "C" {
 #define GFX11_DB_ALPHA_TO_MASK_OFFSET2(x)       (((uint32_t)(x) & 0x3u) << 12)
 #define GFX11_DB_ALPHA_TO_MASK_OFFSET3(x)       (((uint32_t)(x) & 0x3u) << 14)
 #define GFX11_DB_ALPHA_TO_MASK_OFFSET_ROUND     (1u << 16)
+
+/* DB_SHADER_CONTROL (0x2880C) — GFX11 has_export_conflict_bug WA (radv_cmd_buffer.c:12259) */
+#define GFX11_DB_SHADER_OVERRIDE_INTRINSIC_RATE_ENABLE (1u << 25)
+#define GFX11_DB_SHADER_OVERRIDE_INTRINSIC_RATE(x)     (((uint32_t)(x) & 0x7u) << 26)
 
 /* PA_SU_VTX_CNTL (0x28BE4) */
 #define GFX11_SU_VTX_PIX_CENTER                 (1u << 0)

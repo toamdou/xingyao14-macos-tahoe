@@ -12,9 +12,11 @@
 
 #include <errno.h>
 #include <math.h>
+#include <os/log.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -202,25 +204,8 @@ inline bool map_primitive_type(MTLPrimitiveType mtlType,
     }
 }
 
-/* Exact verified non-PWS GFX11 GE Attribute Ring UCONFIG setup (matches test_hw_render.cpp). */
-int emit_gfx11_attr_ring_nopws(pm4_cmdbuf_t *cb, uint64_t attr_va, uint32_t attr_size) {
-    if ((attr_va & 0xFFFFu) != 0u || (attr_va >> 32) != 0u ||
-        attr_size < 65536u || attr_size > 16u * 1024u * 1024u ||
-        (attr_size & 0xFFFFu) != 0u) {
-        return -EINVAL;
-    }
-    int rc = pm4_emit_event_write(cb, GFX11_EVENT_PS_PARTIAL_FLUSH, 4u);
-    if (rc == 0) rc = pm4_emit_event_write(cb, GFX11_EVENT_VS_PARTIAL_FLUSH, 4u);
-    if (rc == 0) rc = pm4_emit_acquire_mem_gfx11(cb, GFX11_GCR_CNTL_COMPUTE_ALL);
-    if (rc != 0) return rc;
-    const uint32_t regs[4] = {
-        0x12355123u,                           /* 0x31110 SPI_GS_THROTTLE_CNTL1 */
-        0x0001544Du,                           /* 0x31114 SPI_GS_THROTTLE_CNTL2 */
-        static_cast<uint32_t>(attr_va >> 16),  /* 0x31118 SPI_ATTRIBUTE_RING_BASE */
-        ((attr_size >> 16) - 1u) | (1u << 17), /* 0x3111C SPI_ATTRIBUTE_RING_SIZE (L1_POLICY=1) */
-    };
-    return pm4_emit_set_uconfig_reg(cb, 0x31110u, regs, 4u);
-}
+/* GFX11 GE Attribute Ring setup moved to pm4_emit_gfx11_attr_ring_eop() in gfx11_gfx.c
+ * (with mandatory BOTTOM_OF_PIPE_TS EOP idle wait before writing 0x31110..0x3111C). */
 
 int emit_custom_viewport(pm4_cmdbuf_t *cb, const MTLViewport &vp) {
     /* Allow negative width/height (e.g. OpenGL->Metal Y-flip: originY=y+h, height=-h)
@@ -392,6 +377,359 @@ static inline uint32_t phx_pack_r11g11b10f(double r, double g, double b) {
 /* Scoped execution context borrowing one slot from the device's 8-slot
  * in-flight submission ring. MUST ONLY be constructed, used, and destroyed
  * while holding mtlDev->_gpuSubmitLock. */
+struct PhxDebugCfg {
+    int multi_ib = 1;
+    int no_pws_flush = 1; /* v39: default non-PWS per-process EOP memory fence (avoids global PWS counter/GFXOFF stalls) */
+    int dump_ib_on_hang = 1;
+};
+
+static const PhxDebugCfg &phx_debug_cfg(void) {
+    static PhxDebugCfg s_cfg{};
+    static std::atomic<int> s_init{0};
+    if (s_init.load(std::memory_order_acquire) == 2) {
+        return s_cfg;
+    }
+    int expected = 0;
+    if (s_init.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+        PhxDebugCfg c{};
+        /* Optional runtime hot-bisect config file (read once per process, zero per-frame I/O). */
+        if (FILE *fp = fopen("/Users/Shared/gpu/phx-debug.cfg", "r")) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') ++p;
+                if (*p == '\0' || *p == '#' || *p == '\n' || *p == '\r') continue;
+                char *eq = strchr(p, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                const int val = atoi(eq + 1);
+                if (strcmp(p, "multi_ib") == 0) {
+                    c.multi_ib = (val != 0) ? 1 : 0;
+                } else if (strcmp(p, "no_pws_flush") == 0) {
+                    c.no_pws_flush = (val != 0) ? 1 : 0;
+                } else if (strcmp(p, "dump_ib_on_hang") == 0) {
+                    c.dump_ib_on_hang = (val != 0) ? 1 : 0;
+                }
+            }
+            fclose(fp);
+        }
+        /* Environment variables always override config file for per-process A/B testing. */
+        if (const char *e = getenv("PHX_MULTI_IB_BATCH")) {
+            c.multi_ib = (strcmp(e, "0") == 0) ? 0 : 1;
+        }
+        if (const char *e = getenv("PHX_GFX_FLUSH_NO_PWS")) {
+            c.no_pws_flush = (strcmp(e, "0") != 0 && e[0] != '\0') ? 1 : 0;
+        }
+        if (const char *e = getenv("PHX_HANG_DUMP_IB")) {
+            c.dump_ib_on_hang = (strcmp(e, "0") == 0) ? 0 : 1;
+        }
+        s_cfg = c;
+        s_init.store(2, std::memory_order_release);
+    } else {
+        while (s_init.load(std::memory_order_acquire) != 2) {
+            sched_yield();
+        }
+    }
+    return s_cfg;
+}
+
+static inline bool phx_multi_ib_batch_enabled(void) {
+    return phx_debug_cfg().multi_ib != 0;
+}
+
+static inline bool phx_no_pws_flush_enabled(void) {
+    return phx_debug_cfg().no_pws_flush != 0;
+}
+
+struct PhxTrackedIb {
+    uint64_t va = 0ull;
+    uint32_t len_dw = 0u;
+    uint32_t ip_type = 0u;
+    const uint32_t *cpu_ptr = nullptr;
+    char tag[256]{};
+};
+
+struct PhxHistIb {
+    uint64_t va = 0ull;
+    uint32_t len_dw = 0u;
+    uint32_t ip_type = 0u;
+    char tag[256]{};
+    std::vector<uint32_t> dwords;
+};
+
+struct PhxHistSubmit {
+    const void *mtl_dev = nullptr;
+    uint64_t seq = 0ull;
+    uint64_t ring_va = 0ull;
+    uint64_t ring_sz = 0ull;
+    uint64_t ib_bo_va = 0ull;
+    uint64_t ib_bo_sz = 0ull;
+    uint32_t slot_idx = 0u;
+    uint32_t ip_type = 0u;
+    uint32_t ib_count = 0u;
+    bool dumped = false;
+    PhxHistIb ibs[PHXN_MAX_IBS];
+};
+
+static constexpr uint32_t kPhxHangHistCap = 16u;
+static pthread_mutex_t g_hangHistLock = PTHREAD_MUTEX_INITIALIZER;
+static PhxHistSubmit g_hangHist[kPhxHangHistCap];
+static uint32_t g_hangHistHead = 0u;
+
+static void phx_record_submit_history(PhxMTLDevice *mtlDev,
+                                      uint64_t seq,
+                                      uint32_t ip_type,
+                                      uint32_t slot_idx,
+                                      const phx_bo_t *ring_bo,
+                                      const phx_bo_t *ib_bo,
+                                      const PhxTrackedIb *ibs,
+                                      uint32_t count) {
+    if (!phx_debug_cfg().dump_ib_on_hang || !mtlDev || seq == 0u || !ibs || count == 0u) {
+        return;
+    }
+    const uint32_t n = (count < PHXN_MAX_IBS) ? count : PHXN_MAX_IBS;
+    pthread_mutex_lock(&g_hangHistLock);
+    PhxHistSubmit &dst = g_hangHist[g_hangHistHead % kPhxHangHistCap];
+    g_hangHistHead++;
+    dst.mtl_dev = (__bridge const void *)mtlDev;
+    dst.seq = seq;
+    dst.ring_va = ring_bo ? ring_bo->gpu_va : 0ull;
+    dst.ring_sz = ring_bo ? ring_bo->size : 0ull;
+    dst.ib_bo_va = ib_bo ? ib_bo->gpu_va : 0ull;
+    dst.ib_bo_sz = ib_bo ? ib_bo->size : 0ull;
+    dst.slot_idx = slot_idx;
+    dst.ip_type = ip_type;
+    dst.ib_count = n;
+    dst.dumped = false;
+    for (uint32_t i = 0u; i < n; ++i) {
+        PhxHistIb &hi = dst.ibs[i];
+        hi.va = ibs[i].va;
+        hi.len_dw = ibs[i].len_dw;
+        hi.ip_type = ibs[i].ip_type;
+        snprintf(hi.tag, sizeof(hi.tag), "%s", ibs[i].tag);
+        if (ibs[i].cpu_ptr && ibs[i].len_dw > 0u) {
+            const uint32_t cap = (ibs[i].len_dw <= 8192u) ? ibs[i].len_dw : 8192u;
+            hi.dwords.assign(ibs[i].cpu_ptr, ibs[i].cpu_ptr + cap);
+        } else {
+            hi.dwords.clear();
+        }
+    }
+    pthread_mutex_unlock(&g_hangHistLock);
+}
+
+static void phx_dump_hist_submit_to_stream(FILE *fp,
+                                           uint32_t rank,
+                                           const PhxHistSubmit &sub,
+                                           bool full_dwords) {
+    if (!fp) return;
+    fprintf(fp,
+            "  SUB[%u]: seq=%llu ip=%u slot=%u n_ibs=%u ring=0x%llx+%llu ib_bo=0x%llx+%llu\n",
+            rank,
+            static_cast<unsigned long long>(sub.seq),
+            sub.ip_type,
+            sub.slot_idx,
+            sub.ib_count,
+            static_cast<unsigned long long>(sub.ring_va),
+            static_cast<unsigned long long>(sub.ring_sz),
+            static_cast<unsigned long long>(sub.ib_bo_va),
+            static_cast<unsigned long long>(sub.ib_bo_sz));
+    for (uint32_t i = 0u; i < sub.ib_count; ++i) {
+        const PhxHistIb &hi = sub.ibs[i];
+        fprintf(fp, "    IB[%u]: va=0x%llx dw=%u ip=%u tag=[%s]\n",
+                i,
+                static_cast<unsigned long long>(hi.va),
+                hi.len_dw,
+                hi.ip_type,
+                hi.tag[0] ? hi.tag : "-");
+        const uint32_t ndw = static_cast<uint32_t>(hi.dwords.size());
+        if (ndw == 0u) continue;
+        const uint32_t start = full_dwords ? 0u : ((ndw > 32u) ? (ndw - 32u) : 0u);
+        for (uint32_t d = start; d < ndw; d += 16u) {
+            fprintf(fp, "      +%04u:", d);
+            for (uint32_t j = 0u; j < 16u && (d + j) < ndw; ++j) {
+                fprintf(fp, " %08x", hi.dwords[d + j]);
+            }
+            fprintf(fp, "\n");
+        }
+    }
+    fflush(fp);
+}
+
+static void phx_dump_hang_history(PhxMTLDevice *mtlDev,
+                                  uint64_t wait_seq,
+                                  uint64_t retired_seq,
+                                  int wait_rc,
+                                  const char *where) {
+    if (!phx_debug_cfg().dump_ib_on_hang || !mtlDev) {
+        return;
+    }
+    static std::atomic<uint32_t> s_total_dumped_subs{0u};
+    if (s_total_dumped_subs.load(std::memory_order_relaxed) >= 6u) {
+        return;
+    }
+
+    std::vector<PhxHistSubmit> to_dump;
+    uint64_t prev_seq = 0ull;
+    char prev_tag[256]{};
+    uint32_t unretired_total = 0u;
+
+    pthread_mutex_lock(&g_hangHistLock);
+    std::vector<uint32_t> cand_idx;
+    for (uint32_t i = 0u; i < kPhxHangHistCap; ++i) {
+        const PhxHistSubmit &r = g_hangHist[i];
+        if (r.mtl_dev != (__bridge const void *)mtlDev || r.seq == 0u) continue;
+        if (r.seq <= retired_seq) {
+            if (r.seq > prev_seq) {
+                prev_seq = r.seq;
+                snprintf(prev_tag, sizeof(prev_tag), "%s",
+                         (r.ib_count > 0u && r.ibs[0].tag[0]) ? r.ibs[0].tag : "-");
+            }
+        } else {
+            unretired_total++;
+            if (!r.dumped) {
+                cand_idx.push_back(i);
+            }
+        }
+    }
+    std::sort(cand_idx.begin(), cand_idx.end(), [](uint32_t a, uint32_t b) {
+        return g_hangHist[a].seq < g_hangHist[b].seq;
+    });
+    const size_t take = (cand_idx.size() < 2u) ? cand_idx.size() : 2u;
+    for (size_t k = 0u; k < take; ++k) {
+        PhxHistSubmit &r = g_hangHist[cand_idx[k]];
+        r.dumped = true;
+        to_dump.push_back(r);
+    }
+    pthread_mutex_unlock(&g_hangHistLock);
+
+    if (to_dump.empty()) {
+        return;
+    }
+    if (s_total_dumped_subs.fetch_add(static_cast<uint32_t>(to_dump.size()),
+                                      std::memory_order_relaxed) >= 6u) {
+        return;
+    }
+
+    const PhxDebugCfg &cfg = phx_debug_cfg();
+    const char *proc = getprogname() ? getprogname() : "?";
+    const int pid = static_cast<int>(getpid());
+
+    auto write_file = [&](const char *path) {
+        if (!path || !path[0]) return;
+        if (FILE *fp = fopen(path, "a")) {
+            struct timespec ts{};
+            clock_gettime(CLOCK_REALTIME, &ts);
+            fprintf(fp,
+                    "\n=== PHX_HANG_V40 ts=%lld.%03ld pid=%d proc=%s where=%s wait_seq=%llu retired=%llu rc=%d multi_ib=%d no_pws=%d prev_seq=%llu prev_tag=[%s] unretired=%u ===\n",
+                    static_cast<long long>(ts.tv_sec),
+                    ts.tv_nsec / 1000000L,
+                    pid, proc, where ? where : "?",
+                    static_cast<unsigned long long>(wait_seq),
+                    static_cast<unsigned long long>(retired_seq),
+                    wait_rc, cfg.multi_ib, cfg.no_pws_flush,
+                    static_cast<unsigned long long>(prev_seq),
+                    prev_tag[0] ? prev_tag : "-",
+                    unretired_total);
+            for (size_t k = 0u; k < to_dump.size(); ++k) {
+                phx_dump_hist_submit_to_stream(fp, static_cast<uint32_t>(k), to_dump[k], (k == 0u));
+            }
+            fclose(fp);
+        }
+    };
+    if (mtlDev->_cacheDir && mtlDev->_cacheDir.length > 0u) {
+        NSString *p = [mtlDev->_cacheDir stringByAppendingPathComponent:@"hang-ib-dump.log"];
+        write_file([p UTF8String]);
+    }
+    write_file("/Users/Shared/gpu/hang-ib-dump.log");
+
+    /* Sandbox-proof unified log blackbox (WindowServer.sb blocks filesystem writes outside its container). */
+    os_log_error(OS_LOG_DEFAULT,
+                 "PHX_HANG_V40 pid=%d proc=%{public}s where=%{public}s wait_seq=%llu retired=%llu rc=%d multi_ib=%d no_pws=%d prev_seq=%llu prev_tag=[%{public}s] unretired=%u",
+                 pid, proc, where ? where : "?",
+                 static_cast<unsigned long long>(wait_seq),
+                 static_cast<unsigned long long>(retired_seq),
+                 wait_rc, cfg.multi_ib, cfg.no_pws_flush,
+                 static_cast<unsigned long long>(prev_seq),
+                 prev_tag[0] ? prev_tag : "-",
+                 unretired_total);
+
+    uint32_t log_lines = 0u;
+    for (size_t k = 0u; k < to_dump.size(); ++k) {
+        const PhxHistSubmit &sub = to_dump[k];
+        const bool full_dwords = (k == 0u);
+        os_log_error(OS_LOG_DEFAULT,
+                     "PHX_HANG_V40_SUB[%u] seq=%llu ip=%u slot=%u n_ibs=%u ring=0x%llx+%llu ib_bo=0x%llx+%llu",
+                     static_cast<uint32_t>(k),
+                     static_cast<unsigned long long>(sub.seq),
+                     sub.ip_type, sub.slot_idx, sub.ib_count,
+                     static_cast<unsigned long long>(sub.ring_va),
+                     static_cast<unsigned long long>(sub.ring_sz),
+                     static_cast<unsigned long long>(sub.ib_bo_va),
+                     static_cast<unsigned long long>(sub.ib_bo_sz));
+        for (uint32_t i = 0u; i < sub.ib_count; ++i) {
+            const PhxHistIb &hi = sub.ibs[i];
+            os_log_error(OS_LOG_DEFAULT,
+                         "PHX_HANG_V40_IB[%u.%u] seq=%llu va=0x%llx dw=%u ip=%u tag=[%{public}s]",
+                         static_cast<uint32_t>(k), i,
+                         static_cast<unsigned long long>(sub.seq),
+                         static_cast<unsigned long long>(hi.va),
+                         hi.len_dw, hi.ip_type,
+                         hi.tag[0] ? hi.tag : "-");
+            const uint32_t ndw = static_cast<uint32_t>(hi.dwords.size());
+            if (ndw == 0u) continue;
+            const uint32_t max_emit = full_dwords ? ((ndw <= 4096u) ? ndw : 4096u) : ndw;
+            const uint32_t start = full_dwords ? 0u : ((max_emit > 16u) ? (max_emit - 16u) : 0u);
+            for (uint32_t d = start; d < max_emit; d += 16u) {
+                char line[256];
+                int pos = snprintf(line, sizeof(line),
+                                   "PHX_HANG_V40_DW[%u.%u] s=%llu +%04u:",
+                                   static_cast<uint32_t>(k), i,
+                                   static_cast<unsigned long long>(sub.seq), d);
+                for (uint32_t j = 0u;
+                     j < 16u && (d + j) < max_emit && pos > 0 && static_cast<size_t>(pos) < sizeof(line) - 10u;
+                     ++j) {
+                    pos += snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos),
+                                    " %08x", hi.dwords[d + j]);
+                }
+                os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
+                if ((++log_lines & 7u) == 0u) {
+                    usleep(250);
+                }
+            }
+        }
+    }
+    os_log_error(OS_LOG_DEFAULT,
+                 "PHX_HANG_V40_DONE pid=%d proc=%{public}s first_seq=%llu lines=%u",
+                 pid, proc,
+                 static_cast<unsigned long long>(to_dump[0].seq),
+                 log_lines);
+}
+
+static int phx_wait_seq_blackbox(PhxMTLDevice *mtlDev,
+                                 phx_dev_t *dev,
+                                 uint64_t seq,
+                                 uint64_t total_ns,
+                                 uint64_t *retired_out,
+                                 const char *where) {
+    uint64_t retired = 0ull;
+    const uint64_t early_ns = 3500000000ull; /* 3.5s early snapshot before user force-reboots */
+    const uint64_t first_ns = (total_ns > early_ns) ? early_ns : total_ns;
+    int wrc = phx_wait_seq(dev, seq, first_ns, &retired);
+    if (wrc != 0) {
+        phx_dump_hang_history(mtlDev, seq, retired, wrc, where);
+        if (total_ns > first_ns) {
+            wrc = phx_wait_seq(dev, seq, total_ns - first_ns, &retired);
+            if (wrc != 0) {
+                phx_dump_hang_history(mtlDev, seq, retired, wrc, where);
+            }
+        }
+    }
+    if (retired_out) {
+        *retired_out = retired;
+    }
+    return wrc;
+}
+
 struct PhxExecCtx {
     PhxMTLDevice *mtlDev = nullptr;
     phx_dev_t *dev = nullptr;
@@ -407,12 +745,76 @@ struct PhxExecCtx {
     bool planner_ok = false;
     uint32_t ib_slot = 0u;
     uint32_t max_ib_slots = 0u;
-    uint32_t ib_slots_used_in_ctx = 0u;
+    uint64_t open_ib_mask = 0ull;
+    uint64_t queued_ib_mask = 0ull;
+    uint64_t inflight_ib_mask = 0ull;
     uint64_t last_seq = 0u;
+    phx_ib_t queued_ibs[PHXN_MAX_IBS]{};
+    PhxTrackedIb queued_meta[PHXN_MAX_IBS]{};
+    PhxTrackedIb submitted_meta[PHXN_MAX_IBS]{};
+    uint32_t queued_ib_count = 0u;
+    uint32_t submitted_ib_count = 0u;
+    uint32_t queued_ip_type = 0u;
+    uint32_t max_queued_ibs = 1u;
+    uint32_t mem_fence_seq = 0u;
+    char cur_ib_tag[256]{};
+
+    bool has_pending_work() const {
+        return queued_ib_count > 0u || last_seq != 0u;
+    }
+
+    int emit_gfx_flush_cb_db(pm4_cmdbuf_t *cb) {
+        if (!phx_no_pws_flush_enabled()) {
+            return pm4_emit_gfx_flush_cb_db(cb);
+        }
+        void *fcpu = nullptr;
+        uint64_t fva = 0ull;
+        int arc = alloc_ring(4u, 4u, &fcpu, &fva);
+        if (arc != 0) {
+            return -arc;
+        }
+        *static_cast<uint32_t *>(fcpu) = 0u;
+        const uint32_t fval = ++mem_fence_seq;
+        return pm4_emit_gfx_flush_cb_db_mem(cb, phx_va_canonical(fva), fval ? fval : 1u);
+    }
+
+    int emit_gfx_attr_ring(pm4_cmdbuf_t *cb, uint64_t attr_va, uint32_t attr_size) {
+        void *fcpu = nullptr;
+        uint64_t fva = 0ull;
+        int arc = alloc_ring(4u, 4u, &fcpu, &fva);
+        if (arc != 0) {
+            return -arc;
+        }
+        *static_cast<uint32_t *>(fcpu) = 0u;
+        const uint32_t fval = ++mem_fence_seq;
+        return pm4_emit_gfx11_attr_ring_eop(cb, attr_va, attr_size,
+                                            phx_va_canonical(fva), fval ? fval : 1u);
+    }
+
+    void update_max_queued_ibs() {
+        if (!phx_multi_ib_batch_enabled()) {
+            max_queued_ibs = 1u;
+            return;
+        }
+        uint32_t limit = PHXN_MAX_IBS;
+        const struct phxn_info *kinfo = dev ? phx_dev_info(dev) : nullptr;
+        if (kinfo && kinfo->max_ibs > 0u && kinfo->max_ibs < limit) {
+            limit = kinfo->max_ibs;
+        }
+        if (max_ib_slots > 0u && max_ib_slots < limit) {
+            limit = max_ib_slots;
+        }
+        max_queued_ibs = (limit > 0u) ? limit : 1u;
+    }
 
     explicit PhxExecCtx(PhxMTLDevice *md) : mtlDev(md), dev(md ? md->_dev : nullptr) {}
 
     ~PhxExecCtx() {
+        if (has_transient_bos() && (last_seq != 0u || queued_ib_count > 0u)) {
+            if (wait_pending_slot() != 0) {
+                quarantine_current_locked();
+            }
+        }
         if (planner_ok) {
             phx_planner_destroy(&planner);
             planner_ok = false;
@@ -429,6 +831,19 @@ struct PhxExecCtx {
             phx_bo_free(dev, ring_bo);
         }
         ring_bo = nullptr;
+    }
+
+    bool ib_va_to_borrowed_slot(uint64_t va, uint32_t *out_slot) const {
+        if (!ib_borrowed || !ib_bo || max_ib_slots == 0u) return false;
+        const uint64_t base = ib_bo->gpu_va;
+        const uint64_t stride = static_cast<uint64_t>(kIbSlotDw) * 4ull;
+        if (va < base) return false;
+        const uint64_t off = va - base;
+        if (off >= ib_bo->size || (off % stride) != 0ull) return false;
+        const uint32_t s = static_cast<uint32_t>(off / stride);
+        if (s >= max_ib_slots || s >= 64u) return false;
+        if (out_slot) *out_slot = s;
+        return true;
     }
 
     PhxExecCtx(const PhxExecCtx &) = delete;
@@ -472,7 +887,12 @@ struct PhxExecCtx {
         }
         extra_bos.clear();
         last_seq = 0u;
-        ib_slots_used_in_ctx = 0u;
+        open_ib_mask = 0ull;
+        queued_ib_mask = 0ull;
+        inflight_ib_mask = 0ull;
+        queued_ib_count = 0u;
+        submitted_ib_count = 0u;
+        queued_ip_type = 0u;
     }
 
     int init() {
@@ -510,7 +930,7 @@ struct PhxExecCtx {
         const uint64_t pseq = slot->pending_seq.load(std::memory_order_acquire);
         if (pseq != 0u) {
             uint64_t retired = 0u;
-            int wrc = phx_wait_seq(dev, pseq, 10000000000ull, &retired);
+            int wrc = phx_wait_seq_blackbox(mtlDev, dev, pseq, 10000000000ull, &retired, "init");
             if (wrc != 0) {
                 if (slot->ring_bo) {
                     [mtlDev phxQuarantineBo:slot->ring_bo];
@@ -548,20 +968,72 @@ struct PhxExecCtx {
         ib_borrowed = true;
 
         ib_slot = 0u;
-        ib_slots_used_in_ctx = 0u;
+        open_ib_mask = 0ull;
+        queued_ib_mask = 0ull;
+        inflight_ib_mask = 0ull;
         last_seq = 0u;
+        queued_ib_count = 0u;
+        submitted_ib_count = 0u;
+        queued_ip_type = 0u;
+        cur_ib_tag[0] = '\0';
         max_ib_slots = static_cast<uint32_t>(
             ib_bo->size / (static_cast<size_t>(kIbSlotDw) * 4u));
         if (max_ib_slots == 0u) return EINVAL;
+        update_max_queued_ibs();
+        return 0;
+    }
+
+    int flush_queued(uint64_t *out_seq) {
+        if (queued_ib_count == 0u) {
+            if (out_seq) *out_seq = last_seq;
+            return 0;
+        }
+        const uint32_t count = queued_ib_count;
+        const uint32_t ip = queued_ip_type;
+        for (uint32_t i = 0u; i < count; ++i) {
+            submitted_meta[i] = queued_meta[i];
+        }
+        submitted_ib_count = count;
+        queued_ib_count = 0u;
+        queued_ip_type = 0u;
+
+        __asm__ __volatile__("sfence" ::: "memory");
+
+        uint64_t seq = 0u;
+        int rc = phx_submit_ibs(dev, ip, queued_ibs, count, &seq);
+        if (rc != 0) {
+            queued_ib_mask = 0ull;
+            return rc;
+        }
+        inflight_ib_mask |= queued_ib_mask;
+        queued_ib_mask = 0ull;
+        phx_record_submit_history(mtlDev, seq, ip, slot_idx, ring_bo, ib_bo,
+                                  submitted_meta, count);
+        if (slot) {
+            uint64_t cur = slot->pending_seq.load(std::memory_order_relaxed);
+            while (seq > cur &&
+                   !slot->pending_seq.compare_exchange_weak(cur, seq,
+                                                            std::memory_order_release,
+                                                            std::memory_order_relaxed)) {
+            }
+        }
+        if (seq > last_seq) {
+            last_seq = seq;
+        }
+        if (out_seq) *out_seq = seq;
         return 0;
     }
 
     int wait_pending_slot() {
+        if (queued_ib_count > 0u) {
+            int frc = flush_queued(nullptr);
+            if (frc != 0) return frc;
+        }
         const uint64_t seq = last_seq ? last_seq
                                       : (slot ? slot->pending_seq.load(std::memory_order_acquire) : 0u);
         if (seq == 0u) return 0;
         uint64_t retired = 0u;
-        int wrc = phx_wait_seq(dev, seq, 10000000000ull, &retired);
+        int wrc = phx_wait_seq_blackbox(mtlDev, dev, seq, 10000000000ull, &retired, "wait_slot");
         if (wrc != 0) {
             quarantine_current_locked();
             return wrc;
@@ -575,18 +1047,22 @@ struct PhxExecCtx {
             }
         }
         last_seq = 0u;
-        ib_slots_used_in_ctx = 0u;
+        queued_ib_mask = 0ull;
+        inflight_ib_mask = 0ull;
         return 0;
     }
 
     int drain_all_slots() {
         int first_err = 0;
+        if (queued_ib_count > 0u) {
+            first_err = flush_queued(nullptr);
+        }
         for (uint32_t i = 0u; i < kPhxSubmitRingSlots; ++i) {
             phx_submit_slot_t *s = &mtlDev->_submitSlots[i];
             const uint64_t pseq = s->pending_seq.load(std::memory_order_acquire);
             if (pseq == 0u) continue;
             uint64_t retired = 0u;
-            int wrc = phx_wait_seq(dev, pseq, 10000000000ull, &retired);
+            int wrc = phx_wait_seq_blackbox(mtlDev, dev, pseq, 10000000000ull, &retired, "drain_all");
             if (wrc != 0) {
                 if (first_err == 0) first_err = wrc;
                 if (s->ring_bo) {
@@ -606,13 +1082,15 @@ struct PhxExecCtx {
                     if (ib_bo == si) {
                         ib_bo = nullptr;
                         ib_borrowed = false;
+                        open_ib_mask = 0ull;
                     }
                 }
             }
             s->pending_seq.store(0u, std::memory_order_release);
         }
         last_seq = 0u;
-        ib_slots_used_in_ctx = 0u;
+        queued_ib_mask = 0ull;
+        inflight_ib_mask = 0ull;
         return first_err;
     }
 
@@ -627,8 +1105,8 @@ struct PhxExecCtx {
         if (rc != ENOSPC) return rc;
 
         /* Overflow cleanly into a fresh transient GTT ring BO (never push borrowed BO).
-         * Wait for any prior async submission on this slot before pushing a transient BO
-         * into extra_bos so ~PhxExecCtx() can never free an in-flight BO. */
+         * Keep prior transient BOs alive in extra_bos until ~PhxExecCtx / commit drains
+         * the slot; avoid mid-IB GPU stalls (and preserve open_ib_mask if a drain runs). */
         uint64_t need = 0u;
         if (!add_u64_checked(static_cast<uint64_t>(bytes), static_cast<uint64_t>(align), &need) ||
             need > UINT64_MAX - 4095ull) {
@@ -643,10 +1121,12 @@ struct PhxExecCtx {
         if (rc != 0) return rc;
 
         if (ring_bo && !ring_borrowed) {
-            int wrc = wait_pending_slot();
-            if (wrc != 0) {
-                phx_bo_free(dev, new_ring);
-                return wrc;
+            if (extra_bos.size() >= 8u && open_ib_mask == 0ull) {
+                int wrc = wait_pending_slot();
+                if (wrc != 0) {
+                    phx_bo_free(dev, new_ring);
+                    return wrc;
+                }
             }
             extra_bos.push_back(ring_bo);
         }
@@ -657,20 +1137,39 @@ struct PhxExecCtx {
         return phx_ring_alloc(&ring, bytes, align, out_cpu, out_va);
     }
 
-    /* Acquire a fresh, rotated 16 KiB IB slot (never push borrowed BO into extra_bos).
-     * If all max_ib_slots were used within this ctx without waiting, drain the slot
-     * before wrapping so in-flight IBs are never overwritten. */
+    /* Acquire a fresh, rotated 32 KiB IB slot (never push borrowed BO into extra_bos).
+     * Exact per-slot ownership masks (open_ib_mask | queued_ib_mask | inflight_ib_mask)
+     * guarantee an open, queued, or in-flight IB can NEVER be overwritten even if
+     * wait_pending_slot()/drain_all_slots() ran while another IB was mid-encode. */
     int begin_ib_slot(pm4_cmdbuf_t *cb, uint64_t *out_va) {
         uint32_t s_num = 0u;
         if (ib_borrowed) {
-            if (ib_slots_used_in_ctx >= max_ib_slots) {
-                int wrc = wait_pending_slot();
-                if (wrc != 0) return wrc;
+            if (!ib_bo || !slot || max_ib_slots == 0u || max_ib_slots > 64u) return ENOMEM;
+            auto pick_free = [&](uint64_t busy, uint32_t *out_idx) -> bool {
+                const uint32_t start = slot->ib_next_slot % max_ib_slots;
+                for (uint32_t k = 0u; k < max_ib_slots; ++k) {
+                    const uint32_t cand = (start + k) % max_ib_slots;
+                    if (((busy >> cand) & 1ull) == 0ull) {
+                        *out_idx = cand;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            uint32_t chosen = 0u;
+            if (!pick_free(open_ib_mask | queued_ib_mask | inflight_ib_mask, &chosen)) {
+                if ((queued_ib_mask | inflight_ib_mask) != 0ull) {
+                    int wrc = wait_pending_slot();
+                    if (wrc != 0) return wrc;
+                }
+                if (!ib_bo || !slot) return ENOMEM;
+                if (!pick_free(open_ib_mask | queued_ib_mask | inflight_ib_mask, &chosen)) {
+                    return ENOMEM;
+                }
             }
-            if (!ib_bo || !slot) return ENOMEM;
-            s_num = slot->ib_next_slot % max_ib_slots;
+            s_num = chosen;
+            open_ib_mask |= (1ull << s_num);
             slot->ib_next_slot = (s_num + 1u) % max_ib_slots;
-            ++ib_slots_used_in_ctx;
         } else {
             if (ib_slot >= max_ib_slots) {
                 phx_bo_t *new_ib = nullptr;
@@ -692,6 +1191,7 @@ struct PhxExecCtx {
                 ib_slot = 0u;
                 max_ib_slots = static_cast<uint32_t>(
                     ib_bo->size / (static_cast<size_t>(kIbSlotDw) * 4u));
+                update_max_queued_ibs();
             }
             s_num = ib_slot++;
         }
@@ -703,36 +1203,71 @@ struct PhxExecCtx {
     }
 
     int submit_async(uint32_t ip_type, uint64_t ib_va, pm4_cmdbuf_t *cb, uint64_t *out_seq) {
+        uint32_t borrowed_slot = 0u;
+        const bool is_borrowed_slot = ib_va_to_borrowed_slot(ib_va, &borrowed_slot);
+        if (is_borrowed_slot) {
+            open_ib_mask &= ~(1ull << borrowed_slot);
+        }
         if (cb->err != 0) return cb->err;
         if (cb->len_dw == 0u) {
-            if (out_seq) *out_seq = last_seq;
+            if (out_seq) {
+                if (queued_ib_count > 0u) {
+                    return flush_queued(out_seq);
+                }
+                *out_seq = last_seq;
+            }
             return 0;
         }
         if (ip_type == PHX_AMDGPU_HW_IP_GFX) {
             int prc = pm4_pad_ib_8dw(cb);
             if (prc != 0) return -prc;
         }
-        __asm__ __volatile__("sfence" ::: "memory");
+        if (queued_ib_count > 0u &&
+            (queued_ip_type != ip_type || queued_ib_count >= max_queued_ibs)) {
+            int frc = flush_queued(nullptr);
+            if (frc != 0) return frc;
+        }
+        for (uint32_t j = 0u; j < queued_ib_count; ++j) {
+            if (queued_ibs[j].va_start == ib_va) {
+                os_log_error(OS_LOG_DEFAULT,
+                             "PHX_BUG: duplicate IB va=0x%llx in queued_ibs[%u] (open=0x%llx q=0x%llx inf=0x%llx)",
+                             static_cast<unsigned long long>(ib_va), j,
+                             static_cast<unsigned long long>(open_ib_mask),
+                             static_cast<unsigned long long>(queued_ib_mask),
+                             static_cast<unsigned long long>(inflight_ib_mask));
+                return EDEADLK;
+            }
+        }
+        if (is_borrowed_slot) {
+            if (((queued_ib_mask | inflight_ib_mask) & (1ull << borrowed_slot)) != 0ull) {
+                os_log_error(OS_LOG_DEFAULT,
+                             "PHX_BUG: borrowed IB slot %u (va=0x%llx) already busy (open=0x%llx q=0x%llx inf=0x%llx)",
+                             borrowed_slot, static_cast<unsigned long long>(ib_va),
+                             static_cast<unsigned long long>(open_ib_mask),
+                             static_cast<unsigned long long>(queued_ib_mask),
+                             static_cast<unsigned long long>(inflight_ib_mask));
+                return EDEADLK;
+            }
+            queued_ib_mask |= (1ull << borrowed_slot);
+        }
 
-        phx_ib_t ib{};
+        const uint32_t qi = queued_ib_count++;
+        phx_ib_t &ib = queued_ibs[qi];
         ib.va_start = ib_va;
         ib.ib_bytes = pm4_bytes(cb);
         ib.flags = 0u;
-        uint64_t seq = 0u;
-        int rc = phx_submit_ibs(dev, ip_type, &ib, 1u, &seq);
-        if (rc != 0) return rc;
-        if (slot) {
-            uint64_t cur = slot->pending_seq.load(std::memory_order_relaxed);
-            while (seq > cur &&
-                   !slot->pending_seq.compare_exchange_weak(cur, seq,
-                                                            std::memory_order_release,
-                                                            std::memory_order_relaxed)) {
-            }
+        PhxTrackedIb &meta = queued_meta[qi];
+        meta.va = ib_va;
+        meta.len_dw = cb->len_dw;
+        meta.ip_type = ip_type;
+        meta.cpu_ptr = cb->buf;
+        snprintf(meta.tag, sizeof(meta.tag), "%s", cur_ib_tag);
+        cur_ib_tag[0] = '\0';
+        queued_ip_type = ip_type;
+
+        if (out_seq != nullptr || max_queued_ibs <= 1u) {
+            return flush_queued(out_seq);
         }
-        if (seq > last_seq) {
-            last_seq = seq;
-        }
-        if (out_seq) *out_seq = seq;
         return 0;
     }
 
@@ -4012,7 +4547,7 @@ static int phx_prepare_patch_draws(PhxMTLDevice *dev,
                 if (src != 0) return src;
                 tcb_open = false;
             }
-            if (ctx.last_seq != 0u) {
+            if (ctx.has_pending_work()) {
                 int wrc = ctx.wait_pending_slot();
                 if (wrc != 0) return wrc;
             }
@@ -4301,7 +4836,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 if (outErr) *outErr = @"indirect drawMesh invalid indirectBuffer range";
                 return EINVAL;
             }
-            if (ctx.last_seq != 0u) {
+            if (ctx.has_pending_work()) {
                 int wrc = ctx.wait_pending_slot();
                 if (wrc != 0) return wrc;
             }
@@ -4423,7 +4958,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 return ENOTSUP;
             }
             if (!dev->_computeScratchBo || needWaveBytes > dev->_computeScratchWaveBytes) {
-                if (ctx.last_seq != 0u) {
+                if (ctx.has_pending_work()) {
                     int wrc = ctx.wait_pending_slot();
                     if (wrc != 0) return wrc;
                 }
@@ -4653,6 +5188,14 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 }
             }
             if (frc == 0) {
+                if (ctx.cur_ib_tag[0] == '\0') {
+                    snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag),
+                             "compute disp=%u wgs=%llu fn=%s grid=%ux%ux%u tg=%ux%ux%u",
+                             saved_dispatches,
+                             static_cast<unsigned long long>(saved_wgs),
+                             (last_fn && last_fn.length > 0) ? [last_fn UTF8String] : "-",
+                             last_gx, last_gy, last_gz, last_tx, last_ty, last_tz);
+                }
                 if (sync) {
                     frc = ctx.submit_and_wait(computeIp, ib_va, &cb);
                 } else {
@@ -5321,7 +5864,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
      * Wait for prior GPU batches so GPU-encoded ICB slots & Private rangeBufs are coherent. */
     NSArray<PhxRenderDrawCmd *> *drawsToRun = batch->_draws;
     if (batch->_hasIcbExec && batch->_draws.count > 0u) {
-        if (ctx.last_seq != 0u) {
+        if (ctx.has_pending_work()) {
             int wrc = ctx.wait_pending_slot();
             if (wrc != 0) return wrc;
         }
@@ -5376,7 +5919,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 }
             }
             if (preFlushes.count > 0u) {
-                if (ctx.last_seq != 0u) {
+                if (ctx.has_pending_work()) {
                     int wrc = ctx.wait_pending_slot();
                     if (wrc != 0) return wrc;
                 }
@@ -5890,6 +6433,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
             for (PhxMTLTexture *t in gpuShadowIns) {
                 if (!sib_open || (scb.cap_dw - scb.len_dw) < 160u || sib_cnt >= 64u) {
                     if (sib_open) {
+                        snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag), "shadow_up cnt=%u", sib_cnt);
                         int src = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, sib_va, &scb, nullptr);
                         if (src != 0) return src;
                         for (PhxMTLTexture *pt in preSyncedPending) {
@@ -5927,6 +6471,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 }
             }
             if (sib_open && sib_cnt > 0u) {
+                snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag), "shadow_up cnt=%u", sib_cnt);
                 int src = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, sib_va, &scb, nullptr);
                 if (src != 0) return src;
                 for (PhxMTLTexture *pt in preSyncedPending) {
@@ -6270,7 +6815,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 return ENOTSUP;
             }
             if (cb.cap_dw - cb.len_dw < 160u) {
-                int erc = pm4_emit_gfx_flush_cb_db(&cb);
+                int erc = ctx.emit_gfx_flush_cb_db(&cb);
                 if (erc != 0) return -erc;
                 rc = ctx.submit_and_wait(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb);
                 if (rc != 0) return rc;
@@ -6319,7 +6864,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 return ENOTSUP;
             }
             if (cb.cap_dw - cb.len_dw < 160u) {
-                int erc = pm4_emit_gfx_flush_cb_db(&cb);
+                int erc = ctx.emit_gfx_flush_cb_db(&cb);
                 if (erc != 0) return -erc;
                 rc = ctx.submit_and_wait(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb);
                 if (rc != 0) return rc;
@@ -6368,11 +6913,11 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
         }
     }
 
-    /* Helper lambda to emit GFX11 preamble + attr ring + vp/sc + MSAA + MRT0..7 + depth_target. */
+    /* Helper lambda to emit GFX11 preamble + attr ring (with mandatory EOP wait) + vp/sc + MSAA + MRT0..7 + depth_target. */
     auto emit_pass_setup = [&](pm4_cmdbuf_t *cmdb) -> int {
         int erc = pm4_emit_gfx11_preamble(cmdb);
         if (erc == 0) {
-            erc = emit_gfx11_attr_ring_nopws(cmdb, _device->_attrRingBo->gpu_va, kPhxAttrRingSize);
+            erc = ctx.emit_gfx_attr_ring(cmdb, _device->_attrRingBo->gpu_va, kPhxAttrRingSize);
         }
         if (erc == 0) {
             erc = pm4_emit_gfx11_viewport_scissor(cmdb, rt_w, rt_h, /*flip_y=*/true);
@@ -6398,8 +6943,9 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
     if (drawsToRun.count > 0u) {
         /* Reserve room for pass setup (~660 dw with MRT8+MSAA) + first draw (~360 dw) + flush. */
         if (cb.cap_dw - cb.len_dw < 1040u) {
-            int erc = pm4_emit_gfx_flush_cb_db(&cb);
+            int erc = ctx.emit_gfx_flush_cb_db(&cb);
             if (erc != 0) return -erc;
+            snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag), "render_pre_clear %ux%u", rt_w, rt_h);
             rc = ctx.submit_and_wait(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb);
             if (rc != 0) return rc;
             rc = ctx.begin_ib_slot(&cb, &ib_va);
@@ -6407,6 +6953,57 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
             erc = pm4_emit_acquire_mem_gfx11(&cb, GFX11_GCR_CNTL_COMPUTE_ALL);
             if (erc != 0) return -erc;
         }
+        /* Tag IB with render target + shader + draw summary for hang-IB blackbox diagnostics. */
+        uint32_t primMask = 0u;
+        bool hasIdxDraw = false;
+        bool hasIndDraw = false;
+        uint32_t firstIdxCnt = 0u, firstIdxType = 0u, firstVtxCnt = 0u, firstInst = 0u;
+        uint32_t psoCount = 0u;
+        const char *vsName = "-";
+        const char *psName = "-";
+        PhxMTLRenderPipelineState *lastSeenPso = nil;
+        uint32_t blendOn = 0u;
+        for (PhxRenderDrawCmd *d in drawsToRun) {
+            if (d->_pso && d->_pso != lastSeenPso) {
+                if (psoCount == 0u) {
+                    if (d->_pso->_vsFn && d->_pso->_vsFn->_name.length > 0) {
+                        vsName = [d->_pso->_vsFn->_name UTF8String];
+                    }
+                    if (d->_pso->_psFn && d->_pso->_psFn->_name.length > 0) {
+                        psName = [d->_pso->_psFn->_name UTF8String];
+                    } else if (d->_pso->_fsName && d->_pso->_fsName.length > 0) {
+                        psName = [d->_pso->_fsName UTF8String];
+                    }
+                    if (d->_pso->_blend0.enable) blendOn = 1u;
+                }
+                lastSeenPso = d->_pso;
+                psoCount++;
+            }
+            if (d->_isIndexed) {
+                if (!hasIdxDraw) {
+                    firstIdxCnt = static_cast<uint32_t>(d->_indexCount);
+                    firstIdxType = static_cast<uint32_t>(d->_indexType);
+                    firstInst = static_cast<uint32_t>(d->_instanceCount);
+                }
+                hasIdxDraw = true;
+            } else if (firstVtxCnt == 0u) {
+                firstVtxCnt = static_cast<uint32_t>(d->_vertexCount);
+                firstInst = static_cast<uint32_t>(d->_instanceCount);
+            }
+            if (d->_isIndirect) hasIndDraw = true;
+            const uint32_t pt = static_cast<uint32_t>(d->_primType);
+            if (pt < 16u) primMask |= (1u << pt);
+        }
+        const uint32_t rt0Fmt = batch->_colorTextures[0]
+                                    ? static_cast<uint32_t>(batch->_colorTextures[0]->_pixelFormat)
+                                    : 0u;
+        const int rt0Ios = (batch->_colorTextures[0] && batch->_colorTextures[0]->_iosurface) ? 1 : 0;
+        snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag),
+                 "render %ux%u fmt=%u ios=%d mrt=%u samp=%u bl=%u draws=%lu pso=%u idx=%d(%u/t%u) v=%u inst=%u ind=%d prim=0x%x vs=%.36s ps=%.36s",
+                 rt_w, rt_h, rt0Fmt, rt0Ios, numMrts, pass_samples, blendOn,
+                 static_cast<unsigned long>(drawsToRun.count), psoCount,
+                 hasIdxDraw ? 1 : 0, firstIdxCnt, firstIdxType, firstVtxCnt, firstInst,
+                 hasIndDraw ? 1 : 0, primMask, vsName, psName);
 
         int erc = emit_pass_setup(&cb);
         if (erc != 0) {
@@ -6763,18 +7360,12 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 }
                 if (!_device->_computeScratchBo ||
                     needScratchWaveBytes > _device->_computeScratchWaveBytes) {
-                    if (cb.len_dw > 0u) {
-                        erc = pm4_emit_gfx_flush_cb_db(&cb);
+                    const bool hadOpenCb = (cb.len_dw > 0u);
+                    if (hadOpenCb) {
+                        erc = ctx.emit_gfx_flush_cb_db(&cb);
                         if (erc != 0) return -erc;
                         rc = ctx.submit_and_wait(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb);
                         if (rc != 0) return rc;
-                        rc = ctx.begin_ib_slot(&cb, &ib_va);
-                        if (rc != 0) return rc;
-                        erc = pm4_emit_acquire_mem_gfx11(&cb, GFX11_GCR_CNTL_COMPUTE_ALL);
-                        if (erc != 0) return -erc;
-                        erc = emit_pass_setup(&cb);
-                        if (erc != 0) return -erc;
-                        reset_render_state();
                     }
                     if (_device->_computeScratchBo) {
                         int drc = ctx.drain_all_slots();
@@ -6784,6 +7375,15 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                             _device->_computeScratchWaveBytes = 0u;
                             return drc;
                         }
+                    }
+                    if (hadOpenCb) {
+                        rc = ctx.begin_ib_slot(&cb, &ib_va);
+                        if (rc != 0) return rc;
+                        erc = pm4_emit_acquire_mem_gfx11(&cb, GFX11_GCR_CNTL_COMPUTE_ALL);
+                        if (erc != 0) return -erc;
+                        erc = emit_pass_setup(&cb);
+                        if (erc != 0) return -erc;
+                        reset_render_state();
                     }
                     const uint64_t boBytes =
                         (static_cast<uint64_t>(kPhxPhoenixScratchWaves) *
@@ -6806,7 +7406,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
 
             /* Ensure enough space in current 32 KiB IB slot for state + MRT8 blend/RB+ + DS + draw + flush. */
             if (cb.cap_dw - cb.len_dw < 512u) {
-                erc = pm4_emit_gfx_flush_cb_db(&cb);
+                erc = ctx.emit_gfx_flush_cb_db(&cb);
                 if (erc != 0) return -erc;
                 rc = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb, nullptr);
                 if (rc != 0) {
@@ -7290,6 +7890,21 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
             ps_st.spi_shader_col_format = pso->_ps.spi_shader_col_format;
             ps_st.cb_shader_mask = pso->_ps.cb_shader_mask;
             ps_st.db_shader_control = pso->_ps.db_shader_control;
+            /* Mesa radv_cmd_buffer.c:12259 (GFX11 has_export_conflict_bug):
+             * single-sample draws with any active blended color target must set
+             * OVERRIDE_INTRINSIC_RATE_ENABLE=1 | OVERRIDE_INTRINSIC_RATE=2. */
+            if (pass_samples == 1u) {
+                for (uint32_t ri = 0u; ri < numMrts; ++ri) {
+                    if (batch->_colorTextures[ri] &&
+                        pso->_blends[ri].enable &&
+                        (pso->_blends[ri].write_mask & 0xFu) != 0u) {
+                        ps_st.db_shader_control |=
+                            GFX11_DB_SHADER_OVERRIDE_INTRINSIC_RATE_ENABLE |
+                            GFX11_DB_SHADER_OVERRIDE_INTRINSIC_RATE(2u);
+                        break;
+                    }
+                }
+            }
             /* Preserve active MSAA sample config; never let ps_state clobber it to 0. */
             ps_st.pa_sc_aa_config = gfx11_pa_sc_aa_config_for_samples(pass_samples);
             ps_st.user_data[0] = static_cast<uint32_t>(ps_rtbl_va & 0xFFFFFFFFu);
@@ -7315,7 +7930,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                 }
             }
             if (pso->_ps.uses_fb_fetch || draw->_barrierBeforeDraw || texAliasesActiveRt) {
-                erc = pm4_emit_gfx_flush_cb_db(&cb);
+                erc = ctx.emit_gfx_flush_cb_db(&cb);
                 if (erc != 0) return -erc;
             }
             if (pso == cur_pso && vsVa == cur_vs_va) {
@@ -7417,7 +8032,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
                         const size_t nSubs = draw->_meshSubDispatches.length / sizeof(PhxMeshSubDispatch);
                         for (size_t si = 0u; si < nSubs && erc == 0; ++si) {
                             if (cb.cap_dw - cb.len_dw < 96u) {
-                                erc = pm4_emit_gfx_flush_cb_db(&cb);
+                                erc = ctx.emit_gfx_flush_cb_db(&cb);
                                 if (erc != 0) break;
                                 rc = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, ib_va, &cb, nullptr);
                                 if (rc != 0) return rc;
@@ -7557,7 +8172,7 @@ static int phx_prepare_mesh_draws(PhxMTLDevice *dev,
         }
     }
 
-    int erc = pm4_emit_gfx_flush_cb_db(&cb);
+    int erc = ctx.emit_gfx_flush_cb_db(&cb);
     if (erc != 0) {
         if (outErr) *outErr = @"GFX flush CB/DB emit failed";
         return -erc;
@@ -9783,7 +10398,7 @@ static int phx_bvh_build_tree_gpu(PhxMTLDevice *dev,
                             cbOpen = false;
                             if (rc != 0) break;
                         }
-                        if (ctx.last_seq != 0u) {
+                        if (ctx.has_pending_work()) {
                             rc = ctx.wait_pending_slot();
                             if (rc != 0) break;
                         }
@@ -10004,7 +10619,7 @@ static int phx_bvh_build_tree_gpu(PhxMTLDevice *dev,
                 cbOpen = false;
                 if (rc != 0) break;
             }
-            if (ctx.last_seq != 0u) {
+            if (ctx.has_pending_work()) {
                 rc = ctx.wait_pending_slot();
                 if (rc != 0) break;
             }
@@ -10750,6 +11365,7 @@ static void phx_collect_written_iosurfaces(NSArray *batchesToRun,
                                 for (PhxMTLTexture *st in gpuShadowPending) {
                                     if (!sib_open || (scb.cap_dw - scb.len_dw) < 160u || sib_cnt >= 64u) {
                                         if (sib_open && sib_cnt > 0u) {
+                                            snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag), "shadow_rb cnt=%u", sib_cnt);
                                             int src = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, sib_va, &scb, nullptr);
                                             if (src != 0) {
                                                 rc = src;
@@ -10783,12 +11399,22 @@ static void phx_collect_written_iosurfaces(NSArray *batchesToRun,
                                     }
                                 }
                                 if (rc == 0 && sib_open && sib_cnt > 0u) {
+                                    snprintf(ctx.cur_ib_tag, sizeof(ctx.cur_ib_tag), "shadow_rb cnt=%u", sib_cnt);
                                     int src = ctx.submit_async(PHX_AMDGPU_HW_IP_GFX, sib_va, &scb, nullptr);
                                     if (src != 0) {
                                         rc = src;
                                         errMsg = [NSString stringWithFormat:@"shadow t2b submit failed (%d)", src];
                                     }
                                 }
+                            }
+                        }
+                        /* Flush all queued multi-IB submissions into a single kernel CS ioctl
+                         * (1 ACQUIRE_MEM + N INDIRECT_BUFFERs + 1 RELEASE_MEM + 1 EOP MSI IRQ). */
+                        if (ctx.queued_ib_count > 0u) {
+                            int frc = ctx.flush_queued(nullptr);
+                            if (frc != 0 && rc == 0) {
+                                rc = frc;
+                                errMsg = [NSString stringWithFormat:@"GPU batch submit failed (%d)", frc];
                             }
                         }
                         /* Never let ~PhxExecCtx() free transient overflow BOs while in flight. */
@@ -10819,8 +11445,9 @@ static void phx_collect_written_iosurfaces(NSArray *batchesToRun,
 
                     if (async_seq != 0u) {
                         uint64_t retired = 0u;
-                        int wrc = phx_wait_seq(self->_device->_dev, async_seq,
-                                               10000000000ull, &retired);
+                        int wrc = phx_wait_seq_blackbox(self->_device, self->_device->_dev,
+                                                        async_seq, 10000000000ull,
+                                                        &retired, "async_wait");
                         if (wrc == 0) {
                             uint64_t expected = async_seq;
                             self->_device->_submitSlots[async_slot].pending_seq.compare_exchange_strong(

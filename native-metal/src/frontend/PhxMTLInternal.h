@@ -483,8 +483,12 @@ struct phx_submit_slot_t {
     dispatch_group_t _reaperGroup;
     std::atomic<uint64_t> _reaperPendingBytes;
     NSMutableDictionary<NSString *, PhxIOSurfaceBacking *> *_ioSurfKeep;
-    NSMutableArray<NSString *> *_ioSurfOrder;
     NSMapTable<NSString *, PhxIOSurfaceBacking *> *_ioSurfLive;
+    uint64_t _ioSurfTick;
+    uint64_t _ioSurfCountedBytes;
+    uint64_t _ioSurfMaxBytes;
+    NSUInteger _ioSurfMaxCount;
+    uint32_t _ioSurfMissCounter;
     id _blitLib;
     id _blitB2TPso[5]; /* idx 0..4 => bpe 1, 2, 4, 8, 16 */
     id _blitT2BPso[5];
@@ -641,6 +645,8 @@ struct phx_submit_slot_t {
     uint64_t _shadowSyncedGen;
     uint64_t _pendingGpuSyncGen;
     BOOL _hasPendingGpuSyncGen;
+    uint64_t _lastUseTick;
+    uint64_t _countedBytes;
 }
 @end
 

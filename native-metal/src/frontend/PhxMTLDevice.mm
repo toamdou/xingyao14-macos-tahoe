@@ -26,7 +26,10 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <unordered_map>
+#include <vector>
 
 namespace {
 
@@ -629,8 +632,12 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
         dispatch_queue_set_specific(_reaperQueue, &kPhxReaperQueueTag, (__bridge void *)self, nullptr);
     }
     _ioSurfKeep = [NSMutableDictionary new];
-    _ioSurfOrder = [NSMutableArray new];
     _ioSurfLive = [NSMapTable strongToWeakObjectsMapTable];
+    _ioSurfTick = 0ull;
+    _ioSurfCountedBytes = 0ull;
+    _ioSurfMaxBytes = kPhxIOSurfKeepMaxBytes;
+    _ioSurfMaxCount = kPhxIOSurfKeepMaxCount;
+    _ioSurfMissCounter = 0u;
     _nextResId = 1u;
     _maxThreadsPerTG = 1024u;
     _gpuTimeoutGen.store(0u, std::memory_order_relaxed);
@@ -690,6 +697,62 @@ static void phx_slab_free_bo_cb(void *ctx, phx_bo_t *bo)
             kernelMaxBo = _recommendedMaxWorkingSetSize;
         }
         _maxBufferLength = static_cast<NSUInteger>(kernelMaxBo);
+
+        /* M10A-aware dynamic IOSurface cache sizing: scale with system RAM so
+         * WindowServer on HiDPI 120 Hz panels does not thrash host-BO imports and
+         * kernel VM page-table reclamation while still respecting memory pressure. */
+        if (_isWindowServer) {
+            if (_physRamBytes >= (24ull << 30)) {
+                _ioSurfMaxBytes = 1024ull << 20;
+                _ioSurfMaxCount = 3072u;
+            } else if (_physRamBytes >= (14ull << 30)) {
+                _ioSurfMaxBytes = 640ull << 20;
+                _ioSurfMaxCount = 2048u;
+            } else {
+                _ioSurfMaxBytes = 384ull << 20;
+                _ioSurfMaxCount = 1536u;
+            }
+        } else {
+            if (_physRamBytes >= (24ull << 30)) {
+                _ioSurfMaxBytes = 512ull << 20;
+                _ioSurfMaxCount = 1536u;
+            } else {
+                _ioSurfMaxBytes = kPhxIOSurfKeepMaxBytes;
+                _ioSurfMaxCount = kPhxIOSurfKeepMaxCount;
+            }
+        }
+        if (FILE *cfgFp = fopen("/Users/Shared/gpu/phx-debug.cfg", "r")) {
+            char line[256];
+            while (fgets(line, sizeof(line), cfgFp)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') ++p;
+                if (*p == '\0' || *p == '#' || *p == '\n' || *p == '\r') continue;
+                char *eq = strchr(p, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                unsigned long long v = strtoull(eq + 1, nullptr, 10);
+                if (strcmp(p, "iosurf_mb") == 0 && v >= 64ull && v <= 4096ull) {
+                    _ioSurfMaxBytes = static_cast<uint64_t>(v) << 20;
+                } else if (strcmp(p, "iosurf_count") == 0 && v >= 128ull && v <= 16384ull) {
+                    _ioSurfMaxCount = static_cast<NSUInteger>(v);
+                }
+            }
+            fclose(cfgFp);
+        }
+        const char *envSurfMb = getenv("PHX_IOSURF_CACHE_MB");
+        if (envSurfMb && envSurfMb[0] != '\0') {
+            unsigned long long mb = strtoull(envSurfMb, nullptr, 10);
+            if (mb >= 64ull && mb <= 4096ull) {
+                _ioSurfMaxBytes = static_cast<uint64_t>(mb) << 20;
+            }
+        }
+        const char *envSurfCnt = getenv("PHX_IOSURF_CACHE_COUNT");
+        if (envSurfCnt && envSurfCnt[0] != '\0') {
+            unsigned long long cnt = strtoull(envSurfCnt, nullptr, 10);
+            if (cnt >= 128ull && cnt <= 16384ull) {
+                _ioSurfMaxCount = static_cast<NSUInteger>(cnt);
+            }
+        }
     }
 
     _purgedBytesTotal.store(0ull, std::memory_order_relaxed);
@@ -1541,51 +1604,96 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
     return (b->_plane == 0u && IOSurfaceGetPlaneCount(b->_iosurface) <= 1u) ? YES : NO;
 }
 
+/* Called strictly with _ioSurfLock held. Maintains O(1) _ioSurfCountedBytes and
+ * monotonic _lastUseTick LRU stamps without an O(N) auxiliary order array. */
+- (void)phxIOSurfKeepInsertLocked:(PhxIOSurfaceBacking *)backing forKey:(NSString *)key
+{
+    if (!backing || !key) {
+        return;
+    }
+    PhxIOSurfaceBacking *old = _ioSurfKeep[key];
+    if (old == backing) {
+        backing->_lastUseTick = ++_ioSurfTick;
+        return;
+    }
+    if (old) {
+        const uint64_t ob = old->_countedBytes;
+        _ioSurfCountedBytes = (_ioSurfCountedBytes > ob) ? (_ioSurfCountedBytes - ob) : 0ull;
+        old->_countedBytes = 0ull;
+    }
+    const uint64_t cb = phx_iosurf_is_pinned_ws_scanout(backing, _isWindowServer)
+                            ? 0ull
+                            : phx_iosurf_backing_bytes(backing);
+    backing->_countedBytes = cb;
+    backing->_lastUseTick = ++_ioSurfTick;
+    _ioSurfCountedBytes += cb;
+    _ioSurfKeep[key] = backing;
+}
+
+- (void)phxIOSurfKeepRemoveKeyLocked:(NSString *)key
+{
+    if (!key) {
+        return;
+    }
+    PhxIOSurfaceBacking *old = _ioSurfKeep[key];
+    if (!old) {
+        return;
+    }
+    const uint64_t ob = old->_countedBytes;
+    _ioSurfCountedBytes = (_ioSurfCountedBytes > ob) ? (_ioSurfCountedBytes - ob) : 0ull;
+    old->_countedBytes = 0ull;
+    [_ioSurfKeep removeObjectForKey:key];
+}
+
 /* Called strictly with _ioSurfLock held. Appends evicted backings to `outEvicted` so
  * their -dealloc (phxRecycleOrFreeBo: / phx_bo_free) runs strictly outside _ioSurfLock. */
 - (void)phxPruneIOSurfaceCacheLocked:(BOOL)drainAll evicted:(NSMutableArray *)outEvicted
 {
     if (!_ioSurfKeep || _ioSurfKeep.count == 0u) {
+        _ioSurfCountedBytes = 0ull;
         return;
     }
     if (drainAll) {
         for (NSString *k in _ioSurfKeep) {
             PhxIOSurfaceBacking *b = _ioSurfKeep[k];
             if (b) {
+                b->_countedBytes = 0ull;
                 [outEvicted addObject:b];
             }
         }
         [_ioSurfKeep removeAllObjects];
-        [_ioSurfOrder removeAllObjects];
+        _ioSurfCountedBytes = 0ull;
         return;
     }
 
-    static int s_isWS = -1;
-    if (s_isWS < 0) {
-        const char *pn = getprogname();
-        s_isWS = (pn && strcmp(pn, "WindowServer") == 0) ? 1 : 0;
+    const bool overBytes = (_ioSurfCountedBytes > _ioSurfMaxBytes);
+    const bool overCount = (_ioSurfKeep.count > _ioSurfMaxCount);
+    const bool periodic = ((++_ioSurfMissCounter & 63u) == 0u);
+    if (!overBytes && !overCount && !periodic) {
+        return;
     }
-    const bool isWS = (s_isWS == 1);
 
     /* Pass 1: exact selfCount eviction for dead multi-plane/single-plane IOSurfaces. */
-    NSMutableDictionary<NSNumber *, NSNumber *> *selfCount = [NSMutableDictionary dictionary];
+    std::unordered_map<uint32_t, uint32_t> selfCount;
+    selfCount.reserve(_ioSurfKeep.count);
     for (NSString *k in _ioSurfKeep) {
         PhxIOSurfaceBacking *b = _ioSurfKeep[k];
         if (!b || !b->_iosurface) continue;
-        NSNumber *sid = @(b->_surfId);
-        NSNumber *prev = selfCount[sid];
-        selfCount[sid] = @(prev ? (prev.unsignedIntegerValue + 1u) : 1u);
+        selfCount[b->_surfId] += 1u;
     }
-    NSMutableArray<NSString *> *deadKeys = [NSMutableArray array];
+    NSMutableArray<NSString *> *deadKeys = nil;
     for (NSString *k in _ioSurfKeep) {
         PhxIOSurfaceBacking *b = _ioSurfKeep[k];
         if (!b || !b->_iosurface) {
+            if (!deadKeys) deadKeys = [NSMutableArray array];
             [deadKeys addObject:k];
             continue;
         }
         const CFIndex rc = CFGetRetainCount(b->_iosurface);
-        const NSUInteger mine = selfCount[@(b->_surfId)].unsignedIntegerValue;
+        const auto it = selfCount.find(b->_surfId);
+        const uint32_t mine = (it != selfCount.end()) ? it->second : 1u;
         if (rc <= static_cast<CFIndex>(mine)) {
+            if (!deadKeys) deadKeys = [NSMutableArray array];
             [deadKeys addObject:k];
         }
     }
@@ -1595,61 +1703,73 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
             if (b) {
                 [outEvicted addObject:b];
             }
-            [_ioSurfKeep removeObjectForKey:k];
+            [self phxIOSurfKeepRemoveKeyLocked:k];
         }
-        [_ioSurfOrder removeObjectsInArray:deadKeys];
     }
 
-    /* Pass 2: bounded 256 MiB / 1024-entry LRU cap.
-     * In WindowServer only, direct single-plane scanout surfaces are excluded from byte cap
-     * (still bounded by count cap). In all other processes, all surfaces count. */
-    uint64_t liveBytes = 0ull;
-    for (NSString *k in _ioSurfOrder) {
-        PhxIOSurfaceBacking *b = _ioSurfKeep[k];
-        if (b && !phx_iosurf_is_pinned_ws_scanout(b, isWS)) {
-            liveBytes += phx_iosurf_backing_bytes(b);
-        }
+    if (_ioSurfCountedBytes <= _ioSurfMaxBytes && _ioSurfKeep.count <= _ioSurfMaxCount) {
+        return;
     }
-    while (liveBytes > kPhxIOSurfKeepMaxBytes && _ioSurfOrder.count > 0u) {
-        NSUInteger pick = NSNotFound;
-        for (NSUInteger i = 0u; i < _ioSurfOrder.count; ++i) {
-            PhxIOSurfaceBacking *b = _ioSurfKeep[_ioSurfOrder[i]];
-            if (b && !phx_iosurf_is_pinned_ws_scanout(b, isWS) &&
-                phx_iosurf_backing_bytes(b) >= kPhxIOSurfLargeThresh) {
-                pick = i;
-                break;
+
+    /* Pass 2: bounded dynamic RAM-scaled LRU cap (sorted once by _lastUseTick).
+     * In WindowServer only, direct single-plane scanout surfaces have _countedBytes == 0
+     * (excluded from byte cap, still bounded by count cap). */
+    NSArray<NSString *> *allKeys = [_ioSurfKeep allKeys];
+    const NSUInteger n = allKeys.count;
+    std::vector<std::pair<uint64_t, NSUInteger>> order;
+    order.reserve(n);
+    for (NSUInteger i = 0u; i < n; ++i) {
+        PhxIOSurfaceBacking *b = _ioSurfKeep[allKeys[i]];
+        order.emplace_back(b ? b->_lastUseTick : 0ull, i);
+    }
+    std::sort(order.begin(), order.end(),
+              [](const std::pair<uint64_t, NSUInteger> &a,
+                 const std::pair<uint64_t, NSUInteger> &b) {
+                  return a.first < b.first;
+              });
+    std::vector<uint8_t> removed(n, 0u);
+
+    if (_ioSurfCountedBytes > _ioSurfMaxBytes) {
+        /* Prefer evicting oldest large non-pinned surfaces first to minimize churn. */
+        for (const auto &entry : order) {
+            if (_ioSurfCountedBytes <= _ioSurfMaxBytes) break;
+            const NSUInteger idx = entry.second;
+            NSString *k = allKeys[idx];
+            PhxIOSurfaceBacking *b = _ioSurfKeep[k];
+            if (b && b->_countedBytes >= kPhxIOSurfLargeThresh) {
+                [outEvicted addObject:b];
+                [self phxIOSurfKeepRemoveKeyLocked:k];
+                removed[idx] = 1u;
             }
         }
-        if (pick == NSNotFound) {
-            for (NSUInteger i = 0u; i < _ioSurfOrder.count; ++i) {
-                PhxIOSurfaceBacking *b = _ioSurfKeep[_ioSurfOrder[i]];
-                if (b && !phx_iosurf_is_pinned_ws_scanout(b, isWS)) {
-                    pick = i;
-                    break;
+        if (_ioSurfCountedBytes > _ioSurfMaxBytes) {
+            for (const auto &entry : order) {
+                if (_ioSurfCountedBytes <= _ioSurfMaxBytes) break;
+                const NSUInteger idx = entry.second;
+                if (removed[idx]) continue;
+                NSString *k = allKeys[idx];
+                PhxIOSurfaceBacking *b = _ioSurfKeep[k];
+                if (b && b->_countedBytes > 0ull) {
+                    [outEvicted addObject:b];
+                    [self phxIOSurfKeepRemoveKeyLocked:k];
+                    removed[idx] = 1u;
                 }
             }
         }
-        if (pick == NSNotFound) {
-            break;
-        }
-        NSString *victim = _ioSurfOrder[pick];
-        PhxIOSurfaceBacking *vb = _ioSurfKeep[victim];
-        const uint64_t vbytes = phx_iosurf_backing_bytes(vb);
-        if (vb) {
-            [outEvicted addObject:vb];
-        }
-        [_ioSurfOrder removeObjectAtIndex:pick];
-        [_ioSurfKeep removeObjectForKey:victim];
-        liveBytes = (liveBytes > vbytes) ? (liveBytes - vbytes) : 0ull;
     }
-    while (_ioSurfKeep.count > kPhxIOSurfKeepMaxCount && _ioSurfOrder.count > 0u) {
-        NSString *oldest = _ioSurfOrder[0];
-        PhxIOSurfaceBacking *ob = _ioSurfKeep[oldest];
-        if (ob) {
-            [outEvicted addObject:ob];
+    if (_ioSurfKeep.count > _ioSurfMaxCount) {
+        for (const auto &entry : order) {
+            if (_ioSurfKeep.count <= _ioSurfMaxCount) break;
+            const NSUInteger idx = entry.second;
+            if (removed[idx]) continue;
+            NSString *k = allKeys[idx];
+            PhxIOSurfaceBacking *b = _ioSurfKeep[k];
+            if (b) {
+                [outEvicted addObject:b];
+            }
+            [self phxIOSurfKeepRemoveKeyLocked:k];
+            removed[idx] = 1u;
         }
-        [_ioSurfOrder removeObjectAtIndex:0];
-        [_ioSurfKeep removeObjectForKey:oldest];
     }
 }
 
@@ -2620,11 +2740,11 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
                (!b->_isShadow || b->_allocTimeoutGen == curTgen);
     };
 
-    /* Fast path: cache lookup under _ioSurfLock (evicted entries reaped asynchronously
+    /* Fast path: O(1) cache lookup under _ioSurfLock (evicted entries reaped asynchronously
      * on _reaperQueue so WindowServer's main thread never stalls in PhxBringup::doBoFree). */
     PhxIOSurfaceBacking *hit = nil;
     @autoreleasepool {
-        NSMutableArray *evicted = [NSMutableArray array];
+        NSMutableArray *evicted = nil;
         pthread_mutex_lock(&_ioSurfLock);
         PhxIOSurfaceBacking *cand = _ioSurfKeep[key];
         bool fromLiveOnly = false;
@@ -2636,24 +2756,15 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
             if (backingMatches(cand)) {
                 hit = cand;
                 if (fromLiveOnly) {
-                    _ioSurfKeep[key] = cand;
-                    [_ioSurfOrder addObject:key];
-                } else if (_ioSurfOrder.count > 0u && ![_ioSurfOrder.lastObject isEqualToString:key]) {
-                    NSUInteger idx = [_ioSurfOrder indexOfObject:key];
-                    if (idx != NSNotFound) {
-                        [_ioSurfOrder removeObjectAtIndex:idx];
-                        [_ioSurfOrder addObject:key];
-                    }
+                    [self phxIOSurfKeepInsertLocked:cand forKey:key];
+                } else {
+                    cand->_lastUseTick = ++_ioSurfTick;
                 }
             } else {
-                [evicted addObject:cand];
-                [_ioSurfKeep removeObjectForKey:key];
-                [_ioSurfOrder removeObject:key];
+                evicted = [NSMutableArray arrayWithObject:cand];
+                [self phxIOSurfKeepRemoveKeyLocked:key];
                 [_ioSurfLive removeObjectForKey:key];
             }
-        }
-        if (!hit && _ioSurfKeep.count > 0u) {
-            [self phxPruneIOSurfaceCacheLocked:NO evicted:evicted];
         }
         pthread_mutex_unlock(&_ioSurfLock);
         if (evicted.count > 0u) {
@@ -2692,7 +2803,7 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
         return nil;
     }
 
-    /* Race-safe publish into _ioSurfKeep + _ioSurfOrder + _ioSurfLive. */
+    /* Race-safe publish into _ioSurfKeep + _ioSurfLive (single throttled prune). */
     PhxIOSurfaceBacking *chosen = fresh;
     @autoreleasepool {
         NSMutableArray *evicted = [NSMutableArray array];
@@ -2705,22 +2816,16 @@ static inline BOOL phx_iosurf_is_pinned_ws_scanout(PhxIOSurfaceBacking *b, bool 
             chosen = existing;
             [evicted addObject:fresh];
             if (!_ioSurfKeep[key]) {
-                _ioSurfKeep[key] = existing;
-                [_ioSurfOrder addObject:key];
-            } else if (_ioSurfOrder.count > 0u && ![_ioSurfOrder.lastObject isEqualToString:key]) {
-                NSUInteger idx = [_ioSurfOrder indexOfObject:key];
-                if (idx != NSNotFound) {
-                    [_ioSurfOrder removeObjectAtIndex:idx];
-                    [_ioSurfOrder addObject:key];
-                }
+                [self phxIOSurfKeepInsertLocked:existing forKey:key];
+            } else {
+                existing->_lastUseTick = ++_ioSurfTick;
             }
         } else {
             if (existing) {
                 [evicted addObject:existing];
-                [_ioSurfOrder removeObject:key];
+                [self phxIOSurfKeepRemoveKeyLocked:key];
             }
-            _ioSurfKeep[key] = fresh;
-            [_ioSurfOrder addObject:key];
+            [self phxIOSurfKeepInsertLocked:fresh forKey:key];
             [_ioSurfLive setObject:fresh forKey:key];
             [self phxPruneIOSurfaceCacheLocked:NO evicted:evicted];
         }
