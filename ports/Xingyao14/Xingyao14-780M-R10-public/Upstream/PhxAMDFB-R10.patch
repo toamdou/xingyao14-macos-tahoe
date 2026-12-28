@@ -1,0 +1,40 @@
+--- a/phxfb_wujie14.cpp
++++ b/phxfb_wujie14.cpp
+@@ -2015,28 +2015,6 @@
+         b->setDisplay(nullptr);
+ }
+ 
+-// One boot per arming: `nvram phxfb-boot=1` lets the next start take the panel, and start removes the variable and
+-// commits NVRAM at once, so a boot that panics after this point comes back on the firmware framebuffer without hands.
+-static bool takeBootArming()
+-{
+-    IORegistryEntry *opts = IORegistryEntry::fromPath("/options", gIODTPlane);
+-    if (!opts) return false;
+-    OSObject *o = opts->copyProperty("phxfb-boot");
+-    const bool armed = o != nullptr;
+-    bool stuck = false;
+-    OSSafeReleaseNULL(o);
+-    if (armed) {
+-        opts->removeProperty("phxfb-boot");
+-        if (OSString *why = OSString::withCString("phxfb")) { opts->setProperty("IONVRAM-FORCESYNCNOW-PROPERTY", why); why->release(); }
+-        o = opts->copyProperty("phxfb-boot");
+-        stuck = o != nullptr;
+-        PFBLOG("NVRAM phxfb-boot taken (%s)", stuck ? "STILL SET: removal refused, not taking the panel" : "removed and committed");
+-        OSSafeReleaseNULL(o);
+-    }
+-    opts->release();
+-    return armed && !stuck;
+-}
+-
+ static int gFbWakes = 0;
+ static int sysctl_fbwake SYSCTL_HANDLER_ARGS {
+     int v = gFbWakes;
+@@ -2169,7 +2147,7 @@
+ 
+     char arg[8];
+     if (PE_parse_boot_argn("-phxfboff", arg, sizeof arg)) { PFBLOG("-phxfboff: leaving the firmware framebuffer"); return false; }
+-    if (!takeBootArming()) { PFBLOG("NVRAM phxfb-boot not set: leaving the firmware framebuffer this boot"); return false; }
++    if (!PE_parse_boot_argn("-phxfbon", arg, sizeof arg)) { PFBLOG("no -phxfbon, leaving the firmware framebuffer this boot"); return false; }
+     if (OSIterator *it = fPCI->getChildIterator(gIOServicePlane)) {
+         while (OSObject *o = it->getNextObject())
+             if (o != this && OSDynamicCast(IOFramebuffer, o)) fBeside = true;

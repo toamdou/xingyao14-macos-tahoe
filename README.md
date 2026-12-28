@@ -1,5 +1,7 @@
 # 机械革命 无界 14（Ryzen 7 7840HS / Radeon 780M）— macOS Tahoe 26.7.3 全栈开源驱动与适配
 
+> [星耀 14 H 255 / Radeon 780M 移植源码与当前状态](ports/Xingyao14/README.md)
+
 <p align="center">
   <strong>简体中文</strong> | <a href="README_EN.md">English</a>
 </p>
