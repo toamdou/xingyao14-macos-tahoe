@@ -4,7 +4,7 @@
 
 本仓库基于 [lhdswl 的无界 14 项目](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/6c87fb6a95618cb655228c01bf04a436c0a48a78)，适配星耀 14 P916F-HPT-R、Ryzen 7 H 255、Radeon 780M（1002:1900）和三星 SDC4203 OLED。验证系统为 macOS Tahoe 26.7.4（25G424）。
 
-**当前可以进入 Metal 加速桌面、使用 HiDPI 和调节亮度。内屏仍显示 Unknown Display，USB4 尚未识别。** 上游的跑分、外接屏和深睡数据仅适用于作者的无界 14。
+**[R11 实测与源码](ports/Xingyao14/R11/)** 在 Tahoe 26.7.6（25G5511c）进入 Metal 3 桌面，内屏识别为 ATNA40HQ01-0，HiDPI 120 Hz。两路 USB4 NHI 均返回能力值，系统信息仍未显示 USB4 总线。下表保留 R10 系列历史记录。上游的跑分、外接屏和深睡数据仅适用于作者的无界 14。
 
 ## 星耀修改了什么
 

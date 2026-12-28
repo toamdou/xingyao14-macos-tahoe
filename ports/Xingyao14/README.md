@@ -3,6 +3,7 @@
 
 | 组件 | 状态 |
 |---|---|
+| [R11](R11/) | Tahoe 26.7.6 已启动，双 NHI 探测、显示识别、持续零拷贝与星耀 S0i3 适配。下方为历史版本。 |
 | [R10 基线](Xingyao14-780M-R10-public/README.md) | 已进入 Metal 加速桌面，亮度可调。保留 NVRAM 写保护与 -phxfbon。 |
 | [面板](R10.1/Drivers/Panel) | 最新反馈仍为 Unknown Display，未确认新版桥是否加载。需用自己的 EDID 运行基线 tools/make_panel.py。 |
 | [零拷贝](R10.1/ZeroCopy) | 用户初试未见异常，默认仍关闭。仅供已安装 R10.1 的桌面手动测试。 |
