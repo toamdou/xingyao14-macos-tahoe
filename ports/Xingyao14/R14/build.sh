@@ -26,15 +26,7 @@ clang -arch x86_64 -Wall -Werror -fblocks xywake.c -framework CoreFoundation -fr
 codesign -s - payload/xywake
 cp ../R13/update.py payload/base.py
 ditto "$panel" payload/XY74Panel.kext
-python3 - <<'PY'
-import pathlib,hashlib
-p=pathlib.Path('payload/XY74Panel.kext/Contents/MacOS/XingyaoPanelBridge')
-b=p.read_bytes()
-if hashlib.sha256(b).hexdigest()!='da7f3ddaf84ae9e1452bf7cad83887b6931eee73ad4e747a67f66390e3b0a8eb': raise ValueError('PanelBridge mismatch')
-old=bytes.fromhex('f4b031b3e1ea3c0fb1e567697758697d')
-if b.count(old)!=1: raise ValueError('PanelBridge UUID check mismatch')
-p.write_bytes(b.replace(old,bytes.fromhex('73baa08d0f713459a46a0599919b7e42')))
-PY
+python3 panel.py build
 codesign -fs - payload/XY74Panel.kext
 ditto "$b/ext-display/PhxAccel.kext" payload/PhxAccel.kext
 exe=PhxAccel.kext/Contents/MacOS/PhxAccel
@@ -42,6 +34,7 @@ python3 port14.py "$b/ext-display/$exe" payload/patched
 mv payload/patched "payload/$exe"
 chmod 755 "payload/$exe"
 codesign -fs - payload/PhxAccel.kext
+python3 panel.py check
 for item in "$b/native-metal/NVMTLDriver.bundle" "$b/phxva/"*.bundle; do
     ditto "$item" "payload/${item##*/}"
     codesign --verify --strict "payload/${item##*/}"

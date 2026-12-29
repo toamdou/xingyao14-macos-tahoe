@@ -8,6 +8,12 @@ R14 首次启动已核对四个核心 UUID、FADT 和 GPIO0。桌面缺少壁纸
 
 新版 `phxboot.sh` 先打开客户端，再设置并回读三项保护值。仅原始 R14 遇到上述故障时使用 `修复GPU.command`，它核对脚本、日志和保护文件时间，将旧脚本与事务清单备份到 `/var/root/Xingyao-R14/gpu-fix`，保留 R13 回退路径。本机已执行。需正常重启后检查 WindowServer 的 Metal 插件映射、送显计数、实际桌面效果及深睡。已打开内屏的会话中不要手动重跑 `phxboot.sh`。
 
+## 第二次启动与内屏修复
+
+12:06 启动已确认 WindowServer 映射 NVMTLDriver，系统报告 Metal 3，90 秒保护期结束时内屏累计送显 1452 次。PhxAMDFB 只测到 60 Hz，时序为 3080×3840，双刷新率关闭，未发布 EDID。系统仍有 1440×900 HiDPI，但显示器身份、色彩配置和亮度调节异常。采样中 VBL 最大迟到 67.902 ms，不能仅据此推断卡顿原因。
+
+原始 R14 只改了 UUID 常量区，`verifiedPhxAccel` 在栈上构造的两段 64 位值仍指向旧版。`panel.py` 同步两处并核对实际 PhxAccel 的 LC_UUID。仅原始 R14 需要 `修复内屏.command`，本机已执行，备份在 `/var/root/Xingyao-R14/panel-fix`。重启后核对 `XYDDCReady`、三星 EDID、`debug.xingyao_scanout` 和系统色彩配置。调节一次亮度后检查 `XingyaoAUXBrightnessWriteOK` 和目标亮度变化，并目视确认屏幕明暗。已有 ICC 文件保留。
+
 ## 本机差异
 
 | 模块 | 已部署 | 仍需确认 |

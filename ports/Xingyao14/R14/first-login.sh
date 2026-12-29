@@ -19,9 +19,14 @@ kmutil showloaded 2>/dev/null | grep -Ei 'Phx|OpenUSB4|IntelBT|IntelBluetooth|BT
 snapshot(){
     date '+%F %T'
     launchctl print system/com.apple.bluetoothd | grep -E 'runs =|pid =|last exit code'
+    sysctl -i debug.phxfb_vbl_n debug.phxfb_vbl_late_us_sum debug.phxfb_vbl_late_us_max debug.nvaccel_iop_fail debug.nvaccel_iop_copy_us debug.nvaccel_iop_copy_us_max debug.phx_pm_gfxclk debug.phx_pm_busy
+    ps -C -o pcpu=,time=,comm= -p "$(pgrep -x WindowServer | head -1)"
+    ioreg -rc PhxAMDFB -d1 | grep -E '"XingyaoAUXBrightness(Active|WriteOK|RequestedMilliNits)"'
     sysctl -i debug.phxs0ix_ready debug.phxs0ix_sleeps debug.phxs0ix_s0i3_last_us debug.phxs0ix_clpc debug.phxs0ix_choose_cpu debug.phxs0ix_clpc_therm_c debug.phx_pm_apu_mw debug.phx_pm_mode debug.phx_pm_soc_temp debug.phx_hang_kills debug.nvaccel_iop_ok debug.phxfb_deflash_tmo debug.phx_wake_fence_ok debug.phxvcn debug.phxmmvm
 }
 status(){
+    ioreg -rc AppleBacklightDisplay -d1 | grep -E '"(DisplayVendorID|DisplayProductID|IODisplayEDID)"' | cut -c1-80
+    ioreg -rc PhxAMDFB -d1 | grep -E '"(XYDDCReady|XYGammaFallback|XingyaoNativeRefreshMeasuredMilliHz|XingyaoOLEDSleepAvailable|PhxFBRefreshMilliHz)"'
     ioreg -lw0 | grep -E '"(phx-build|XingyaoFADTVerified|XingyaoS0i3Trial|XingyaoNative120Active|PhxFBDualRefreshEnabled|PhxFBScaledModesEnabled|XingyaoPanelBridgeEDID|XingyaoAUXBrightnessActive|AMDUnplugScanResult|AMDMode|Stage7_NetController)" = '
     sysctl -i debug.phxs0ix_ioapic_wake debug.phxs0ix_idle_stat debug.phxs0ix_blockers debug.phxs0ix_gpio_diag debug.phx_irq_stat
     pmset -g batt

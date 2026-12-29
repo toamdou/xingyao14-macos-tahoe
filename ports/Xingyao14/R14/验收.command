@@ -9,6 +9,15 @@ for id in 443AD183-69AA-3625-A113-52FB571C710D EB8E70E2-DF30-3D54-BBA1-90098B274
     grep -qi "$id" <<<"$k" || { echo "R14 未完整加载，缺少 $id"; exit 2; }
 done
 rc=0
+panel=$(ioreg -rc PhxAMDFB -d1)
+for prop in XYDDCReady XYGammaFallback XingyaoAUXBrightnessActive XingyaoOLEDSleepAvailable PhxFBDualRefreshEnabled; do
+    grep -F "\"$prop\" = Yes" <<<"$panel" || { echo "未确认 $prop"; rc=1; }
+done
+grep 'XingyaoAUXBrightness\|PhxFBRefreshMilliHz\|XingyaoNativeRefreshMeasuredMilliHz' <<<"$panel"
+if grep -q '"XingyaoAUXBrightnessWriteOK" = No' <<<"$panel"; then rc=1; fi
+ioreg -rc AppleBacklightDisplay -d1 | grep -i '"IODisplayEDID" = <00ffffffffffff004c830342' | cut -c1-76 || { echo '未确认三星 SDC4203 EDID'; rc=1; }
+sysctl debug.xingyao_scanout debug.nvaccel_iop_ok debug.nvaccel_iop_fail debug.phxfb_vbl_late_us_max || rc=1
+head -1 /var/log/xingyao-gpu-status.txt
 io=$(ioreg -lw0 | grep -E '"(phx-build|XingyaoFADTVerified|XingyaoS0i3Trial|AMDMode|AMDUnplugChildren|AMDUnplugScanResult|Stage7_NetController|XingyaoNative120Active|XingyaoPanelBridgeEDID|XingyaoAUXBrightnessActive|PhxFBVTotal|PhxFBHTotal)" = ')
 echo "$io"
 for check in '"phx-build" = 78' '"XingyaoFADTVerified" = Yes' '"XingyaoS0i3Trial" = Yes' '"XingyaoNative120Active" = Yes' '"XingyaoPanelBridgeEDID" = Yes'; do
