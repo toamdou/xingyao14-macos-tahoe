@@ -52,6 +52,9 @@ static int flag(const char *cls, CFStringRef key) {
     return result;
 }
 static int lid(void){ return flag("IOPMrootDomain",CFSTR("AppleClamshellState")); }
+#ifdef XY_PANEL_RESUME
+#include "Wake/panel.h"
+#endif
 static void restore(void){
     if(period>0 && get("debug.phx_pm_ms")==0 && sysctlbyname("debug.phx_pm_ms",NULL,NULL,&period,sizeof(period))) {
         syslog(LOG_ERR,"xywake cannot restore PM period"); return;
@@ -101,9 +104,19 @@ static void power(void *ctx,io_service_t service,natural_t msg,void *arg){
             armed=1;
             CFRunLoopTimerSetNextFireDate(timer,CFAbsoluteTimeGetCurrent()+0.25);
         }
+#ifdef XY_PANEL_RESUME
+        panelSleep(armed);
+#endif
         IOAllowPowerChange(root,(long)arg); break;
-    case kIOMessageSystemWillNotSleep: finish(); break;
+    case kIOMessageSystemWillNotSleep:
+#ifdef XY_PANEL_RESUME
+        panelCancel();
+#endif
+        finish(); break;
     case kIOMessageSystemHasPoweredOn:
+#ifdef XY_PANEL_RESUME
+        panelWake();
+#endif
         powered=1; restore(); if(armed) check(timer,NULL);
         ++generation; watchSpin(generation,10); watchSpin(generation,20); break;
     }
