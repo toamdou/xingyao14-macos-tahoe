@@ -26,4 +26,4 @@
 
 ## FT9365 与 AV1 增量 · 2026-12-29
 
-[FT9365 实验分支](https://github.com/toamdou/NativeTouchID/tree/ft9365-port) 已在星耀进行 16 次芯片录入和独立识别测试，系统级注册、拒识、锁屏与 sudo 尚未验收。请勿导入旧槽作为登录凭据。AV1 编码已在初始化 Metal 的进程内恢复自动注册，单独使用 VideoToolbox 仍有缺口。
+[FT9365 实验分支](https://github.com/toamdou/NativeTouchID/tree/ft9365-port) 已在星耀通过系统设置录入、边缘阶段和一次普通匹配，用户确认锁屏解锁成功。未登记手指拒识与 sudo 尚未验收。请勿导入旧槽作为登录凭据。AV1 编码已在初始化 Metal 的进程内恢复自动注册，单独使用 VideoToolbox 仍有缺口。
