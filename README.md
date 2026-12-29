@@ -23,3 +23,7 @@
 公开仓库提供源码和增量升级工具，R14 需要匹配的 [R13](ports/Xingyao14/R13/) 文件基线。个人 EFI、机器身份、原始日志和厂商校准文件未公开。首次启动前保留能独立启动的 R12 救援介质。
 
 [旧版记录](README-R10-R11.md) · [无界历史说明](README-Wujie14.md) · [许可证](LICENSE) · [第三方署名](NOTICE) · [许可文件](LICENSES/)
+
+## FT9365 与 AV1 增量 · 2026-12-29
+
+[FT9365 实验分支](https://github.com/toamdou/NativeTouchID/tree/ft9365-port) 已在星耀进行 16 次芯片录入和独立识别测试，系统级注册、拒识、锁屏与 sudo 尚未验收。请勿导入旧槽作为登录凭据。AV1 编码已在初始化 Metal 的进程内恢复自动注册，单独使用 VideoToolbox 仍有缺口。

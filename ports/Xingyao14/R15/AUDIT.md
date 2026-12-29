@@ -27,7 +27,7 @@ clang -fobjc-arc probe.m -framework ColorSync -framework CoreGraphics -framework
 
 每次启动独立进程。`local` 成功只证明插件能工作。默认会话必须另测。外屏、控制中心与 Nahimic 沿用原定范围。
 
-`av1-path.sh check` 已在星耀核对原始插件三个文件的 SHA-256 和签名。候选补丁需要单独确认安装，尚未应用。`install` 仅在目标缺失时备份源包并新建 v62 要求的只读副本，避免更改 R14 回退指纹。`undo` 核对副本后移回备份目录。安装后仍要分别复测 `metal` 与 `plain`，不加载 Metal 的进程可能无法自动注册。
+15:09 已经授权安装 `av1-path.sh`。三个文件的 SHA-256 和签名均通过，原始插件保留。v62 的 `metal` 测试自动注册成功，硬编 30 包，VCN 0→32，丢 fence 0。`plain` 直接调用 VideoToolbox 仍返回 `-12908`。`undo` 核对副本后移回备份目录。撤销 R14 之前先撤销此增量。
 
 ## IRQ 计数复核
 
