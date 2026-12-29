@@ -1,16 +1,16 @@
 # 星耀 14 · Ryzen 7 H 255 · Radeon 780M
 
-[R13 源码与升级说明](ports/Xingyao14/R13/) · [OpenUSB4 星耀分支](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [版本索引](ports/Xingyao14/) · [English](README_EN.md)
+[R14 源码与升级说明](ports/Xingyao14/R14/) · [OpenUSB4 星耀分支](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [版本索引](ports/Xingyao14/) · [English](README_EN.md)
 
-适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。最后一次确认进入桌面的基线是 **R12**。**R13 已写入星耀的 EFI 和系统运行脚本**，通过离线测试及 ocvalidate，等待重启和睡醒验证。
+适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。**R14 和触控板、调度、视频增量已写入实机**，等待首次重启。上次确认进入桌面的版本是 R12，期间未单独启动 R13。
 
 ## 2026-12-29 进度
 
-| 模块 | 已在星耀上观察到 | R13 变更和验证重点 |
+| 模块 | 已在星耀上观察到 | R14 变更和验证重点 |
 |---|---|---|
-| 780M | Metal v57，PhxBringup 75，VCN 有解码提交 | 升级到 Build 77，沿用星耀 PhxAccel。先核对 GPU 初始化和硬解，再试模式 3 |
+| 780M | R12 的 H.264、HEVC、VP9、AV1 各硬解 36 帧 | Build 78、Native Metal v60、PhxAccel 73BAA08D 和 AV1 编码插件。需重测编解码及 GPU 稳定性 |
 | OLED | 内屏 ATNA40HQ01-0，2880×1800，HiDPI 约 120 Hz，AUX 亮度 | 保留面板时序、SSE 送显和 OLED 熄屏。长期零拷贝及外屏仍待验证 |
-| 休眠 | 短时熄屏能恢复。历史上有 DarkWake 后未恢复桌面的记录 | PhxS0ix 22.1 读取本机 FADT，校验 PM1、GPE0 和 PM Timer，适配 EC0、GPIO0。需验证完整 FullWake 和背光恢复 |
+| 休眠 | 短时熄屏能恢复。历史上有 DarkWake 后未恢复桌面的记录 | PhxS0ix 22.2.1 校验本机 FADT，配合 xywake 识别 GPIO0、电源键和开盖。需验证 FullWake 和背光恢复 |
 | CPU | 16 个逻辑 CPU 的 CPPC 能力已采样 | 接入 PhxCLPC 和 pmChooseCPU。先观测，再单独启用动态调度 |
 | USB4 | 两路 NHI 自动模式，en3、en4 和雷雳网桥已注册。WD19TB 有冷启动记录 | 训练和低功耗链路保留隧道，拔坞后检查离线桥并请求复扫。仍需拔插和睡醒复测 |
 | 无线 | ForbiddenItlwm 0.8.0，Wi-Fi 可用。蓝牙扫描出现 STATUS 718，服务循环退出 | 保留五项无线参数，提供可单独回退的 IntelBTPatcher 2.5.3 对照配置，观察蓝牙进程和耳机重连 |
@@ -18,8 +18,8 @@
 
 ## 使用范围
 
-星耀专用代码在 [ports/Xingyao14](ports/Xingyao14/)。R13 按 [无界 5fc2e5b](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/5fc2e5b64d379fb09a1ce8948f9632d77f85582c) 移植电源管理与 GPU 组件。根目录其余无界脚本及历史构建产物保留作参考。不要将无界 EC 地址、ALIB 功率表或显示时序直接写入星耀。
+星耀专用代码在 [ports/Xingyao14](ports/Xingyao14/)。R14 对照 [无界 d20ee21](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/d20ee21b058b013347272bbdc51ecb50bfa772d3)。根目录其余无界脚本及历史构建产物保留作参考。不要将无界 EC 地址、ALIB 功率表或显示时序直接写入星耀。
 
-公开仓库提供源码和增量升级工具，需已有匹配的 R12 环境。个人 EFI、机器身份、原始日志和厂商校准文件未公开。首次启动前保留能独立启动的 R12 救援介质。
+公开仓库提供源码和增量升级工具，R14 需要匹配的 [R13](ports/Xingyao14/R13/) 文件基线。个人 EFI、机器身份、原始日志和厂商校准文件未公开。首次启动前保留能独立启动的 R12 救援介质。
 
 [旧版记录](README-R10-R11.md) · [无界历史说明](README-Wujie14.md) · [许可证](LICENSE) · [第三方署名](NOTICE) · [许可文件](LICENSES/)
