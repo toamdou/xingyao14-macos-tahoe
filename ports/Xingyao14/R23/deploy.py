@@ -2,6 +2,7 @@ from pathlib import Path as P
 import sys,os,shutil,time,subprocess as sp,json
 H=P(__file__).resolve().parent
 sys.path.insert(0,str(H.parent/'R20/package'));import manage as m
+if "CCB7A340-F1FC-3FDE-ABEC-4F8C0CAB3F36" in m.read("kmutil","showloaded").upper():m.IDS[1]="CCB7A340-F1FC-3FDE-ABEC-4F8C0CAB3F36"
 G=m.G;B=P('/var/root/Xingyao-R23');Z=G/'zcperm.sh';F=G/'zcperm-disable';V=G/'vcnup/off';A=m.A
 J='system/local.xingyao.zcperm';M='system/local.vcnboot'
 def wait(fn,sec):

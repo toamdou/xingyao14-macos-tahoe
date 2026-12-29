@@ -12,7 +12,8 @@ ready(){
 for i in {1..90}; do ready && break;sleep 4;done
 ready || exit 1
 loaded=$(kmutil showloaded 2>/dev/null)
-for id in E8BF8B59-7582-4F4D-80B5-F98707239585 EB116903-E304-346F-A370-02EAB941E03B 7E490B0E-4D6C-35C9-9A13-DA950F0022E4 A5CDB962-978A-3C2E-AE39-0F8E741369BF;do grep -qi "$id" <<< "$loaded" || exit 1;done
+grep -Ei "org[.]wujie14[.]PhxS0ix .*(7E490B0E-4D6C-35C9-9A13-DA950F0022E4|CCB7A340-F1FC-3FDE-ABEC-4F8C0CAB3F36) " <<< "$loaded" >/dev/null || exit 1
+for id in E8BF8B59-7582-4F4D-80B5-F98707239585 EB116903-E304-346F-A370-02EAB941E03B A5CDB962-978A-3C2E-AE39-0F8E741369BF;do grep -qi "$id" <<< "$loaded" || exit 1;done
 [[ $(val phxs0ix_d3hot) == 0 && $(val phx_pm_dcn_s0i3) == 0 && $(val phx_pm_vcn_s0i3) == 0 ]] || exit 1
 reset_power(){ setval phxs0ix_d3hot 0 || :;setval phx_pm_dcn_s0i3 0 || :;setval phx_pm_vcn_s0i3 0 || :; }
 trap reset_power EXIT
