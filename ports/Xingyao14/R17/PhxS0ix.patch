@@ -1,0 +1,38 @@
+--- R16/S0ix/PhxS0ix.cpp	2026-12-29 16:46:25
++++ R17/S0ix/PhxS0ix.cpp	2026-12-29 17:04:01
+@@ -2141,7 +2141,7 @@
+         const uint8_t hdrType = pci->configRead8(kIOPCIConfigHeaderType) & 0x7Fu;
+         const bool isBridge = (hdrType == 1u);
+ 
+-        if (vid == 0x1002u && did == 0x15bfu)
++        if (!isBridge && vid == 0x1002u && did == 0x1900u)
+             gSt.vgaPmcsr = static_cast<int>(pci->configRead16(pmCap + 4));
+ 
+         // Graduated opt-in D3hot bitmask (debug.phxs0ix_d3hot):
+@@ -2149,9 +2149,9 @@
+         //   0x02: internal bridges 0:8.2 (GP18/IPU) & 0:8.3 (GP19/USB4+XHC)
+         //   0x04: NVMe root port 0:1.2 (1022:14ed GPP1)
+         //   0x08: AMD PSP 3:0.2 (1022:15c7 APSP)
+-        //   0x10: Radeon 780M VGA 3:0.0 (1002:15bf) [requires PMCSR.No_Soft_Reset]
++        //   0x10: Radeon 780M VGA 3:0.0 (1002:1900) [requires PMCSR.No_Soft_Reset]
+         //   0x20: GPU internal bridge 0:8.1 (GP17)  [only when 0x10 also set]
+-        //   0x40: Intel AX200 WLAN 2:0.0 (8086:2723) + root port 0:2.2 (1022:14ee GPP6)
++        //   0x40: Intel AX210 WLAN (8086:2725) + root port 0:2.2 (1022:14ee GPP6)
+         uint8_t d3Bit = 0;
+         bool reqNsr = false;
+         if ((vid == 0x1002u && did == 0x1640u) || (vid == 0x1022u && did == 0x14ecu)) {
+@@ -2162,12 +2162,12 @@
+             d3Bit = 0x04u;
+         } else if (vid == 0x1022u && did == 0x15c7u) {
+             d3Bit = 0x08u;
+-        } else if (vid == 0x1002u && did == 0x15bfu) {
++        } else if (!isBridge && vid == 0x1002u && did == 0x1900u) {
+             d3Bit = 0x10u;
+             reqNsr = true;
+         } else if (isBridge && bus == 0 && dev == 8 && fn == 1) {
+             d3Bit = 0x20u;
+-        } else if ((vid == 0x8086u && did == 0x2723u) || (isBridge && bus == 0 && dev == 2 && fn == 2)) {
++        } else if ((!isBridge && vid == 0x8086u && did == 0x2725u && dev == 0 && fn == 0) || (isBridge && vid == 0x1022u && did == 0x14eeu && bus == 0 && dev == 2 && fn == 2)) {
+             d3Bit = 0x40u;
+         }
+ 
