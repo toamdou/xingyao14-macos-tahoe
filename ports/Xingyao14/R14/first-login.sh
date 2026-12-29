@@ -25,6 +25,13 @@ snapshot(){
     sysctl -i debug.phxs0ix_ready debug.phxs0ix_sleeps debug.phxs0ix_s0i3_last_us debug.phxs0ix_clpc debug.phxs0ix_choose_cpu debug.phxs0ix_clpc_therm_c debug.phx_pm_apu_mw debug.phx_pm_mode debug.phx_pm_soc_temp debug.phx_hang_kills debug.nvaccel_iop_ok debug.phxfb_deflash_tmo debug.phx_wake_fence_ok debug.phxvcn debug.phxmmvm
 }
 status(){
+    sysctl -i debug.phxs0ix_clpc_idle_epp_ac debug.phxs0ix_clpc_idle_epp_dc debug.phx_pm_race_idle_cap debug.phx_pm_up debug.phx_pm_race_burst_subs debug.phx_pm_race_fast_ms debug.phx_pm_gfxoff_delay_ms
+    driver=/Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver
+    if [[ $(shasum -a 256 "$driver" | awk '{print $1}') = bd3ed5d4b54b1a1976ba0e270ffb923456f2fd420cf649844e9545cd5179b1b9 ]]; then
+        inode=$(stat -f %i "$driver")
+        ws=$(pgrep -x WindowServer | head -1)
+        awk -v inode="$inode" -v pid="$ws" '$2==pid && $8==inode && /\/NVMTLDriver$/ {print "R15 Metal v62 WindowServer PID",pid,"inode",inode; ok=1} END{if(!ok) print "R15 WindowServer mapping unconfirmed"}' /var/log/xingyao-gpu-status.txt
+    fi
     ioreg -rc AppleBacklightDisplay -d1 | grep -E '"(DisplayVendorID|DisplayProductID|IODisplayEDID)"' | cut -c1-80
     ioreg -rc PhxAMDFB -d1 | grep -E '"(XYDDCReady|XYGammaFallback|XingyaoNativeRefreshMeasuredMilliHz|XingyaoOLEDSleepAvailable|PhxFBRefreshMilliHz)"'
     ioreg -lw0 | grep -E '"(phx-build|XingyaoFADTVerified|XingyaoS0i3Trial|XingyaoNative120Active|PhxFBDualRefreshEnabled|PhxFBScaledModesEnabled|XingyaoPanelBridgeEDID|XingyaoAUXBrightnessActive|AMDUnplugScanResult|AMDMode|Stage7_NetController)" = '
