@@ -18,6 +18,8 @@
 
 ## 启动后验收
 
+2026-12-29 已在星耀执行 `upgrade`，安装器返回 0，目标 ESP 已卸载。重启前仍运行 R12。`核对安装.command` 比对 EFI、系统脚本和自动备份，恢复脚本的 755 权限。仅在两个组件仍处于安装状态时使用。升级前最后一次 15 分钟样本有 86 条蓝牙 718 重启记录。
+
 1. 先运行 `bash 验收.command`，确认 Build 77、PhxS0ix 22.1、`XingyaoFADTVerified`、两路 NHI、GPU 无超时。蓝牙持续观察至少 15 分钟，再测试搜索、耳机和唤醒重连。
 2. 保存工作，先测无坞关屏和睡醒，确认 `phxs0ix_sleeps` 增加、FullWake、背光和输入恢复。再测试接坞、拔坞一分钟、重插和睡醒。观察 CNR 是否停止，旧 SWUS 是否消失。
 3. 基线稳定后可运行 `bash 管理.command schedule`，约 90 秒后核对 `phxs0ix_clpc=2`、`phxs0ix_choose_cpu=2`、`phx_pm_mode=3`。手动 EPP、低电量和启动保护可能延迟接管。

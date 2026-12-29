@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as d:
     baseline=[u.fingerprint(p) for p in (oc,gpu)]
     def run(action):
         with tempfile.TemporaryDirectory() as tmp: u.apply(oc,gpu,back,action,Path(tmp))
-    for action in ('core','schedule','bt','undo-bt','undo-schedule','undo-core'): run(action)
+    for action in ('core','schedule','bt','verify','undo-bt','undo-schedule','undo-core'): run(action)
     assert baseline==[u.fingerprint(p) for p in (oc,gpu)]
     original=u.replace
     def fault(dst,src):

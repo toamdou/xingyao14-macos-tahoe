@@ -36,7 +36,9 @@ def copy(src,dst):
 def replace(dst,src):
     with tempfile.TemporaryDirectory(dir=dst.parent,prefix='.xy13-') as temp:
         new=Path(temp)/'new'; old=Path(temp)/'old'
-        if src.exists(): copy(src,new)
+        if src.exists():
+            copy(src,new)
+            if dst.name in RUNTIME: new.chmod(0o755)
         if dst.exists(): dst.rename(old)
         try:
             if new.exists(): new.rename(dst)
@@ -85,6 +87,21 @@ def apply(oc,gpu,back,action,tmp):
     args=data['NVRAM']['Add']['7C436110-AB2A-4BBB-A880-FE41995C9F82']['boot-args'].split()
     require(set('xyphx=74 -xys0ix -phxs0ix_no_rsmu -xyusb4cm xyusb4p1=5 xyusb4p2=5'.split())<=set(args),'R12 boot arguments missing')
     rollback=action.startswith('undo-'); group=action.removeprefix('undo-')
+    if group=='verify':
+        for group_name,names in [('core',[gpu/p for p in RUNTIME]+[k/p.split('/')[0] for p in OLD]),
+                                 ('bt',[k/'IntelBTPatcher.kext',cfg])]:
+            saved=back/group_name
+            rows=plistlib.loads((saved/'changes.plist').read_bytes())
+            require(len(rows)==len(names),'Manifest mismatch')
+            for i,(dst,row) in enumerate(zip(names,rows)):
+                require(dst.name==row['file'] and fingerprint(dst)==row['after'],dst)
+                require((fingerprint(saved/str(i)) or '')==row['before'],'Backup damaged')
+                print('Verified live and backup',dst.name)
+        subprocess.run([HERE/'ocvalidate',cfg],check=True)
+        for p in RUNTIME:
+            require(sha(gpu/p)==sha(HERE/p),p)
+            (gpu/p).chmod(0o755)
+        return
     if group=='core':
         paths=[(gpu/p,HERE/p) for p in RUNTIME]
         for p,digest in OLD.items():

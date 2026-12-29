@@ -2,7 +2,7 @@
 
 [R13 源码与升级说明](ports/Xingyao14/R13/) · [OpenUSB4 星耀分支](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [版本索引](ports/Xingyao14/) · [English](README_EN.md)
 
-适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。最后一次确认进入桌面的基线是 **R12**。**R13** 已完成构建和离线测试，等待新内核启动及睡醒验证。
+适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。最后一次确认进入桌面的基线是 **R12**。**R13 已写入星耀的 EFI 和系统运行脚本**，通过离线测试及 ocvalidate，等待重启和睡醒验证。
 
 ## 2026-12-29 进度
 
