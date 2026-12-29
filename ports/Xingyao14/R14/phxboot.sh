@@ -53,7 +53,21 @@ if [ "$M2" = 1 ]; then
     grep -q '"PhxFBWidth" = 2880' <<<"$panel" && grep -q '"PhxFBHeight" = 1800' <<<"$panel" || m2_fail "unexpected GOP mode"
 fi
 apps_only
-sysctl -w debug.phx_pm_gfxoff=0 debug.phx_pm_cg=0 debug.phx_pm_mode=0 || gpu_fail 'PM guard failed'
+# Build 78 registers kPmOids in newUserClient(), not in start(). Open the
+# same read-only HUBP pitch probe used by bringup5 before touching PM knobs.
+prepare_pm() {
+    local attempt state
+    for attempt in 1 2 3; do
+        "$G/phxctl/phxctl" regs 0x3ac7 >/dev/null || return 1
+        if sysctl -w debug.phx_pm_gfxoff=0 debug.phx_pm_cg=0 debug.phx_pm_mode=0; then
+            state=$(sysctl -n debug.phx_pm_gfxoff debug.phx_pm_cg debug.phx_pm_mode) || return 1
+            [[ $state = $'0\n0\n0' ]] && return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+prepare_pm || gpu_fail 'PM guard failed after PhxBringup client open'
 sync
 SDMA=1; [ -e "$G/gfxoff-off" ] && SDMA=0
 (set -o pipefail; SDMA=$SDMA MC=1 CS=1 ADOPT=1 GFX=1 AG=1 bash $G/full.sh kiqsched | grep -E "^compute:|^gfx:|adopt") || gpu_fail "GPU bring-up failed"

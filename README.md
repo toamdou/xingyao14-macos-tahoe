@@ -2,7 +2,7 @@
 
 [R14 源码与升级说明](ports/Xingyao14/R14/) · [OpenUSB4 星耀分支](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [版本索引](ports/Xingyao14/) · [English](README_EN.md)
 
-适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。**R14 和触控板、调度、视频增量已写入实机**，等待首次重启。上次确认进入桌面的版本是 R12，期间未单独启动 R13。
+适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。**R14 首次进入桌面时 GPU 加速未启用**。已修复 Build 78 电源参数注册顺序，待重启验证 Metal。上次确认桌面加速正常的版本是 R12。
 
 ## 2026-12-29 进度
 

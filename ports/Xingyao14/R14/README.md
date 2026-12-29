@@ -1,6 +1,12 @@
 # 星耀 14 P916F-HPT-R · R14
 
-2026-12-29，Tahoe 26.7.6 `25G5511c`。上游为 [无界 d20ee21](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/d20ee21b058b013347272bbdc51ecb50bfa772d3)，USB4 延续 [星耀 85e8a04](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/85e8a04)。已从 R13 文件基线安装并复核 35 个目标，增量另核对 3 个目标，其中调度脚本再次更新。启动和深睡待验证。控制中心、音效驱动不变，本轮跳过外屏测试。
+2026-12-29，Tahoe 26.7.6 `25G5511c`。上游为 [无界 d20ee21](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/d20ee21b058b013347272bbdc51ecb50bfa772d3)，USB4 延续 [星耀 85e8a04](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/85e8a04)。已从 R13 文件基线安装并复核 35 个目标，增量另核对 3 个目标，其中调度脚本再次更新。控制中心、音效驱动不变，本轮跳过外屏测试。
+
+## 首次启动与 GPU 修复
+
+R14 首次启动已核对四个核心 UUID、FADT 和 GPIO0。桌面缺少壁纸和透明效果。`/var/log/phxboot.log` 显示 `phx_pm_gfxoff`、`phx_pm_cg` 和 `phx_pm_mode` 均未注册，触发 `PM guard failed`。Build 78 在 `newUserClient()` 注册这些参数。实机打开客户端后三项均可读，管理员读取 HUBP0 得到 `0xb3f`，行宽 2880。
+
+新版 `phxboot.sh` 先打开客户端，再设置并回读三项保护值。仅原始 R14 遇到上述故障时使用 `修复GPU.command`，它核对脚本、日志和保护文件时间，将旧脚本与事务清单备份到 `/var/root/Xingyao-R14/gpu-fix`，保留 R13 回退路径。本机已执行。需正常重启后检查 WindowServer 的 Metal 插件映射、送显计数、实际桌面效果及深睡。已打开内屏的会话中不要手动重跑 `phxboot.sh`。
 
 ## 本机差异
 

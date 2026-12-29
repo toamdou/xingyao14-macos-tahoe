@@ -2,7 +2,7 @@
 
 | 版本 | 用途 |
 |---|---|
-| [R14](R14/) | 已写入实机，等待启动。PhxS0ix 22.2.1、Build 78、Native Metal v60、VCN、OLED、触控板及无线对照 |
+| [R14](R14/) | 已启动，首次 GPU 初始化失败，已安装启动顺序修复，待重测。PhxS0ix 22.2.1、Build 78、Native Metal v60、VCN、OLED、触控板及无线对照 |
 | [R13](R13/) | R14 文件基线。PhxS0ix 22.1、Build 77、H 255 调度测试、蓝牙对照和回滚工具 |
 | [R12 实机状态](../../README.md) | 已启动的 Metal v57 与双 NHI 自动模式基线。完整安装包和个人 EFI 留在本机 |
 | [OpenUSB4](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) | 最新 USB4 源码和 WD19TB 实测记录 |
