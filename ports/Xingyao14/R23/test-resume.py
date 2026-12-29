@@ -4,7 +4,7 @@ s=P(__file__).with_name('zcperm.sh').read_text()
 block=s[s.index('    desktop ||'):s.index('    last=$(date')].replace('/var/db/vcnboot.pending','$G/pending')
 for scenario in ('transient','timeout','manual','hang','ws','dark','normal'):
  code='''set -eu
-G=$(mktemp -d "$PWD/R23/tmp/sim.XXXXXX")
+G=$(mktemp -d "$PWD/tmp/sim.XXXXXX")
 trap 'rm -rf "$G"' EXIT
 STATUS=$G/status;current=1;cycle=0;now=0;last=0;tick=0;live=1
 say(){ :; }
@@ -22,6 +22,6 @@ while :;do
 done
 echo "$live $tick"
 '''
- out=sp.check_output(['/bin/bash','-c','scenario='+scenario+'\n'+code],text=True).strip();live,tick=map(int,out.split());assert live==int(scenario in ('normal','transient','dark'))
+ out=sp.check_output(['/bin/bash','-c','scenario='+scenario+'\n'+code],cwd=P(__file__).resolve().parent,text=True).strip();live,tick=map(int,out.split());assert live==int(scenario in ('normal','transient','dark'))
  if scenario=='transient':assert tick>=25
  print('PASS',scenario,out)
