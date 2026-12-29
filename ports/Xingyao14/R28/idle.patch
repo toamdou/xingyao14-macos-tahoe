@@ -1,0 +1,372 @@
+--- a/PhxS0ix.cpp
++++ b/PhxS0ix.cpp
+@@ -28,6 +28,8 @@
+ #include <IOKit/pwr_mgt/RootDomain.h>
+ #include <libkern/OSAtomic.h>
+ #include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSArray.h>
++#include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSNumber.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/sysctl.h>
+@@ -68,17 +70,18 @@
+ constexpr uint32_t kWakeGo          = 0x31412718u;
+ constexpr uint32_t kActionPriority  = 100000u;
+ 
+-// WUJIE 14 ACPI FADT & SSDT3 _CST constants (empirically verified from FACP/SSDT3/IORegistry)
+-constexpr uint16_t kPortPm1Sts      = 0x0800u;
+-constexpr uint16_t kPortPm1En       = 0x0802u;
+-constexpr uint16_t kPortPmTmr       = 0x0808u;
+-constexpr uint16_t kPortGpe0Sts     = 0x0820u;
+-constexpr uint16_t kPortGpe0En      = 0x0824u;
++#include "P916F.h"
++constexpr uint16_t kPortPm1Sts      = 0x0400u;
++constexpr uint16_t kPortPm1En       = 0x0402u;
++constexpr uint16_t kPortPmTmr       = 0x0408u;
++constexpr uint16_t kPortGpe0Sts     = 0x0420u;
++constexpr uint16_t kPortGpe0En      = 0x0424u;
+ constexpr uint16_t kPm1PwrBtnBit    = (1u << 8);   // PWRBTN_STS / PWRBTN_EN
+ constexpr uint16_t kPm1RtcBit       = (1u << 10);  // RTC_STS / RTC_EN (0x0400)
+ // WUJIE 14 DSDT verified: EC0._GPE = 0x0B (bit 11 -> IOInterruptSpecifiers 0x10 = 5+11),
+ // LID0 GPRW = 0x0E (bit 14). Both PWRB (_Q62) and LID0 (_Q0D) arrive via EC0 GPE 0x0B!
+-constexpr uint32_t kDefaultGpeMask  = (1u << 0x0Bu) | (1u << 0x0Eu); // 0x4800
++// P916F-HPT-R: EC0._Q81 notifies LID. No independent LID GPE in DSDT.
++constexpr uint32_t kDefaultGpeMask  = (1u << 0x0Bu);
+ 
+ // AMD Phoenix (AMD_CPU_ID_PS 1022:14e8) PMC SMN & MMIO registers (Linux drivers/platform/x86/amd/pmc)
+ constexpr uint32_t kSmnPmcBaseLo    = 0x13B102E8u;
+@@ -206,7 +209,7 @@
+ static int            gChooseMargin  = 12;  // cache-warmth hysteresis margin on preferredCPU highest perf
+ static int            gChoosePack    = 1;   // v22.3: 1=Battery CC6-aware core packing (0=off)
+ static int            gChooseBgSmt   = 1;   // v22.4: 1=Battery BG/UTIL SMT packing onto awake non-RT/FG core (0=off)
+-static volatile int   gEcoreCnt      = 2;   // v22.7: Battery Virtual E-Core count (0=off, 1=7P+1E, 2=6P+2E, max half phys cores)
++static volatile int   gEcoreCnt      = 0;   // v22.7: Battery Virtual E-Core count (0=off, 1=7P+1E, 2=6P+2E, max half phys cores)
+ static volatile uint32_t gEcoreMask  = 0u;  // v22.7: computed logical-CPU bitmask of lowest-ranked physical E-Cores
+ static int            gClpcDownHoldUs = 1500; // v22.3: asymmetric down-EPP WRMSR hold window (us, 0=off; up-boost is always 0 us)
+ static volatile int   gClpcAc        = 1;   // 1=AC profile, 0=Battery profile (synced from ERAX & phxcppcd)
+@@ -223,7 +226,7 @@
+ 
+ // Tunables (all safe defaults for Stage 1)
+ static int gCStateMode  = 0;   // 0=MWAIT C1, 1=IO 0x414 C2, 2=IO 0x415 C3/CC6
+-static int gPwrBtnWake  = 1;   // 1=ensure PM1_EN.PWRBTN_EN during halt
++static int gPwrBtnWake  = 0;   // ACPI0011 GPIO button, no fixed PM1 button
+ static int gNoRtcWake   = 0;   // 0=off, 1=clear PM1_EN.RTC_EN + PM1_STS.RTC_STS during BSP Deep Idle halt (never touch HPET IRQ8), 2=lid closed only
+ static int gIdleMode    = 0;   // Runtime MachineIdle C-state: 0=HLT C1 (stock XNU), 1=ACPI C2 (0x414), 2=ACPI C3/CC6 (0x415), 3=Adaptive C2/CC6
+ static int gIdleC3MinUs = 400; // Mode 3: base promote threshold to C3/CC6 (us)
+@@ -248,7 +251,7 @@
+ static int gTestMs      = 0;   // >0: BSP self-wakes after N ms (pause loop) to test full suspend/resume without IRQ
+ static int gTraceCmos   = 0;   // >0 (e.g. 0x7F): single-CPU IF=0 quiesce/halt/active CMOS trace byte
+ static int gTraceAwake  = 0;   // 0=safe default (no multi-core 0x70/0x71 writes that race AppleRTC); 1=enable awake black-box CMOS writes
+-static int gRsmuAuto    = 1;   // 1=apply WUJIE 14 ALIB RSMU battery profile early at boot (preserves pristine BIOS AC SMU state; -phxs0ix_no_rsmu disables)
++static int gRsmuAuto    = 0;   // HPT firmware owns power limits.
+ static int gNoIdle      = 0;   // 1 if boot-arg -phxs0ix_no_idle left gPmDispatch.MachineIdle = nullptr (v18.1 parity)
+ static uint8_t gPmrdMask = 0;  // monotonic sleep/wake PMRD milestone bitmask (mirrored to CMOS 0x75 only when gTraceAwake != 0)
+ static volatile uint32_t gRsmuDcApplied = 0; // 1 once battery DC (28W/0x12) profile was applied and needs AC restore on hot-plug
+@@ -367,6 +370,8 @@
+ // Ring log readable via sysctl debug.phxs0ix_stat
+ static char gLastSummary[1024] = "init";
+ static char gLastBlockers[1024] = "none";
++static int xyPep=1, xyEnter=-1, xyExit=-1, xyKBoot=-1, xyKBefore=-1, xyKAfter=-1;
++static char xyUsb[128]="unseen";
+ static char gLastPciD0[1024] = "none";
+ static char gLastRawMetrics[1024] = "none";
+ static char gLastAcpiRc[1024] = "none";
+@@ -1111,7 +1116,8 @@
+                     }
+                 }
+             }
+-            if (armedP1) { gFchGpioReg[p1] = savP1 | 0x30000000u; (void)gFchGpioReg[p1]; }
++            // Preserve pending W1C indications for the owning interrupt controller.
++            if (armedP1) { gFchGpioReg[p1] = savP1 & ~0x30000000u; (void)gFchGpioReg[p1]; }
+             if (armedP2) { gFchGpioReg[p2] = savP2 | 0x30000000u; (void)gFchGpioReg[p2]; }
+             if (armedP1 || armedP2) { gFchGpioReg[63] = gFchGpioReg[63] | (1u << 29); (void)gFchGpioReg[63]; }
+         }
+@@ -1119,8 +1125,10 @@
+             ioapicWrite(0x1Eu, savIrq7);
+         if (blockRtc)
+             pioOutw(kPortPm1Sts, kPm1RtcBit); // clear any RTC_STS latched during sleep; awake PM1_EN keeps RTC_EN=0
+-        if (gGpeOnly && pioInl(kPortGpe0En) != savedHaltGpe)
+-            pioOutl(kPortGpe0En, savedHaltGpe);
++        const uint32_t curGpe = pioInl(kPortGpe0En);
++        const uint32_t restore = gGpeOnly ? savedHaltGpe : curGpe & ~(wantGpe & ~savedHaltGpe);
++        if (curGpe != 0xffffffffu && curGpe != restore)
++            pioOutl(kPortGpe0En, restore);
+         __atomic_store_n(&gWake[0].flag, kWakeRunning, __ATOMIC_RELEASE);
+         lcpu->state   = LCPU_RUN;
+         lcpu->stopped = FALSE;
+@@ -1380,6 +1388,15 @@
+             gLastSummary, 0, statSysctl, "A", "Last sleep/wake summary");
+ SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_blockers, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+             gLastBlockers, 0, statSysctl, "A", "Last S0i3 per-IP blocker times");
++SYSCTL_INT(_debug, OID_AUTO, xy24_pep, CTLFLAG_RW | CTLFLAG_LOCKED, &xyPep, 0, "P916F pep");
++SYSCTL_INT(_debug, OID_AUTO, xy24_entered, CTLFLAG_RD | CTLFLAG_LOCKED, &xyEnter, 0, "P916F entered");
++SYSCTL_INT(_debug, OID_AUTO, xy24_exited, CTLFLAG_RD | CTLFLAG_LOCKED, &xyExit, 0, "P916F exited");
++SYSCTL_INT(_debug, OID_AUTO, xy24_kb_boot, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKBoot, 0, "P916F kb_boot");
++SYSCTL_INT(_debug, OID_AUTO, xy24_kb_sleep, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKBefore, 0, "P916F kb_sleep");
++SYSCTL_INT(_debug, OID_AUTO, xy24_kb_wake, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKAfter, 0, "P916F kb_wake");
++static int xyRead(struct sysctl_oid *, void *, int, struct sysctl_req *);
++SYSCTL_PROC(_debug, OID_AUTO, xy24_kb, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xyRead, "I", "P916F firmware keyboard level 0/1/2, -1 unknown");
++SYSCTL_PROC(_debug, OID_AUTO, xy24_usb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, xyUsb, 0, statSysctl, "A", "XHC0/1 PMCSR before bridge suspend");
+ SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_pci_d0, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+             gLastPciD0, 0, statSysctl, "A", "PCI devices in D0 at onSleep()");
+ SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_raw_metrics, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+@@ -1488,6 +1505,14 @@
+     &sysctl__debug_phxs0ix_s0i3_last_us, &sysctl__debug_phxs0ix_s0i3_last_ms, &sysctl__debug_phxs0ix_s0i3_total_us, &sysctl__debug_phxs0ix_fch_s0i3_us,
+     &sysctl__debug_phxs0ix_swdrips_last_us, &sysctl__debug_phxs0ix_hpet_fixes, &sysctl__debug_phxs0ix_d3hot_count,
+     &sysctl__debug_phxs0ix_vga_restored, &sysctl__debug_phxs0ix_rtc_blocked,
++    &sysctl__debug_xy24_pep,
++    &sysctl__debug_xy24_entered,
++    &sysctl__debug_xy24_exited,
++    &sysctl__debug_xy24_kb_boot,
++    &sysctl__debug_xy24_kb_sleep,
++    &sysctl__debug_xy24_kb_wake,
++    &sysctl__debug_xy24_kb,
++    &sysctl__debug_xy24_usb,
+     &sysctl__debug_phxs0ix_stat, &sysctl__debug_phxs0ix_blockers, &sysctl__debug_phxs0ix_pci_d0,
+     &sysctl__debug_phxs0ix_raw_metrics, &sysctl__debug_phxs0ix_pmc_live, &sysctl__debug_phxs0ix_pcie_aspm,
+     &sysctl__debug_phxs0ix_acpi_rc, &sysctl__debug_phxs0ix_ps3_pulse,
+@@ -1526,6 +1551,7 @@
+     IOReturn setPowerState(unsigned long ordinal, IOService *whichDevice) override;
+     IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
+                                   void *param1, void *param2, void *param3, void *param4) override;
++    int xyLevel();
+     void formatPcieAspm(char *out, size_t cap);
+     void runPs3Pulse(uint32_t mask);
+     void formatRsmuStat(char *out, size_t cap);
+@@ -1543,6 +1569,7 @@
+     uint32_t wakeHbGen{0};
+     bool sysctlsRegistered{false};
+     bool pmJoined{false};
++    bool xyArmed{false};
+     bool ecS0i3Entered{false};
+     bool ecModsArmed{false};
+     bool ecS0i3Armed{false};
+@@ -1653,6 +1680,16 @@
+         IOLog("PhxS0ix: disabled by -phxs0ixoff\n");
+         return false;
+     }
++    auto acpi = OSDynamicCast(IOACPIPlatformDevice, provider);
++    const OSData *table = acpi ? acpi->getACPITableData("FACP", 0) : nullptr;
++    if (!table && acpi) table = acpi->getACPITableData("FACP", 1);
++    const bool valid = table && p916fFadt(static_cast<const unsigned char *>(table->getBytesNoCopy()), table->getLength());
++    if (!valid || pioInw(kPortPm1En)==0xffff || pioInl(kPortGpe0En)==0xffffffffu ||
++        pioInl(kPortPmTmr)==0xffffffffu) {
++        IOLog("PhxS0ix: P916F board, FADT or PM port check failed, refusing dispatch\n");
++        return false;
++    }
++    setProperty("XingyaoFADTVerified", true);
+     uint32_t noRsmu = 0;
+     if (PE_parse_boot_argn("-phxs0ix_no_rsmu", &noRsmu, sizeof(noRsmu))) {
+         gRsmuAuto = 0;
+@@ -1820,6 +1857,16 @@
+     me->probePci();
+     me->probePmc();
+     me->probeHpet();
++    int trial = 0;
++    if (PE_parse_boot_argn("-xys0ix", &trial, sizeof(trial)) && gSt.ecReady &&
++        gSt.pmcReady && gSt.cStateBase == 0x413 && me->pmJoined) {
++        gCStateMode = 2;
++        gOsHint = 1;
++        // Use the BTNS GPIO0 wake enable only, leave the IOAPIC route alone.
++        if (gFchGpioReg && gFchGpioReg[0] != 0xffffffffu &&
++            !PE_parse_boot_argn("-xynogpiowake", &trial, sizeof(trial))) gGpioWake = 1;
++        me->setProperty("XingyaoS0i3Trial", true);
++    }
+ 
+     if (gEcRamReg != nullptr)
+         __atomic_store_n(&gClpcAc, (gEcRamReg[0x80] & 0x01u) ? 1 : 0, __ATOMIC_RELEASE);
+@@ -1870,6 +1917,41 @@
+     gSt.msrHwcrHi   = static_cast<int>((hwcr >> 32) & 0xFFFFFFFFull);
+ }
+ 
++// P916F-HPT-R SSDT16, Microsoft Modern Standby revision 0.
++static int xyField(IOACPIPlatformDevice *ec,const char *name,unsigned limit) {
++    UInt32 value=0;
++    if (!ec || ec->evaluateInteger(name,&value)!=kIOReturnSuccess || value>limit) return -1;
++    return static_cast<int>(value);
++}
++static bool xyDsm(IOACPIPlatformDevice *ec,unsigned fn) {
++    const UInt8 uuid[]={0x56,0x0d,0xe0,0x11,0x64,0xce,0xce,0x47,0x83,0x7b,0x1f,0x89,0x8f,0x9a,0xa4,0x61};
++    OSObject *args[]={OSData::withBytes(uuid,16),OSNumber::withNumber(0ull,32),
++                      OSNumber::withNumber(static_cast<unsigned long long>(fn),32),OSArray::withCapacity(1)};
++    OSObject *out=nullptr;
++    bool ok=args[0] && args[1] && args[2] && args[3] &&
++        ec->evaluateObject("\\_SB.PEP._DSM",&out,args,4)==kIOReturnSuccess;
++    if (!fn) {
++        OSData *mask=OSDynamicCast(OSData,out);
++        const UInt8 *p=mask && mask->getLength()==2 ? static_cast<const UInt8 *>(mask->getBytesNoCopy()) : nullptr;
++        ok=ok && p && p[0]==0xf9 && p[1]==1;
++    } else {
++        OSNumber *status=OSDynamicCast(OSNumber,out);
++        ok=ok && status && status->unsigned64BitValue()==0;
++    }
++    OSSafeReleaseNULL(out);
++    for (auto &arg:args) { OSSafeReleaseNULL(arg); }
++    return ok;
++}
++int PhxS0ix::xyLevel() {
++    if (inDeepIdle || sawDeepIdleSleep || gQuiesced) return -1;
++    return xyField(ecDev,"KBBL",2);
++}
++namespace {
++static int xyRead(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
++    int value=gSelf ? gSelf->xyLevel() : -1;
++    return SYSCTL_OUT(req,&value,sizeof(value));
++}
++}
+ void PhxS0ix::probeAcpiEc() {
+     OSDictionary *match = IOService::serviceMatching("IOACPIPlatformDevice");
+     if (!match)
+@@ -1883,9 +1965,13 @@
+         IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, s);
+         if (!dev)
+             continue;
+-        if (dev->validateObject("ECS3") == kIOReturnSuccess) {
++        if (!strcmp(dev->getName(), "EC0") && dev->validateObject("_Q81") == kIOReturnSuccess &&
++            dev->validateObject("_GPE") == kIOReturnSuccess) {
++            UInt32 gpe = 0;
++            if (dev->evaluateInteger("_GPE", &gpe) != kIOReturnSuccess || gpe != 0x0b) continue;
+             dev->retain();
+             ecDev = dev;
++            xyKBoot=xyField(dev,"KBBL",2);
+             gSt.ecReady = 1;
+             break;
+         }
+@@ -1906,7 +1992,7 @@
+             registerPowerDriver(this, kPmStates, 2);
+             pmJoined = true;
+         }
+-        IOLog("PhxS0ix: ACPI EC0.ECS3 ready (pmParent=%s)\n", pmParent ? pmParent->getName() : "none");
++        IOLog("PhxS0ix: HPT EC0._Q81 GPE 11 (pmParent=%s)\n", pmParent ? pmParent->getName() : "none");
+     }
+ }
+ 
+@@ -2013,7 +2099,16 @@
+                 }
+                 ecRamCapture(gEcSnapSleepPost);
+             }
+-            if (ecDev && gLps0 != 0) {
++            xyKBefore=xyField(ecDev,"KBBL",2);
++            xyEnter=xyExit=-1;
++            if (!xyArmed && xyPep==1 && !gLps0 && !gEcMods && xyKBefore>=0 && ecDev->validateObject("_Q11")==kIOReturnSuccess &&
++                xyField(ecDev,"MSFL",1)==0 && xyDsm(ecDev,0)) {
++                xyArmed=true;
++                bool ok=xyDsm(ecDev,7);
++                xyEnter=ok && xyField(ecDev,"MSFL",1)==1;
++                if (!xyEnter) xyPep=0;
++            }
++            if (ecDev && gLps0 != 0 && ecDev->validateObject("ECS3") == kIOReturnSuccess) {
+                 OSNumber *arg = OSNumber::withNumber(5ull, 32);
+                 OSObject *params[1] = { arg };
+                 IOReturn r = arg ? ecDev->evaluateObject("ECS3", nullptr, params, 1) : kIOReturnNoMemory;
+@@ -2038,6 +2133,13 @@
+             evalAcpiPs3(acpiPs3Entered, false);
+             acpiPs3Entered = 0;
+         }
++        if (ecDev && xyArmed) {
++            bool ok=xyDsm(ecDev,8);
++            xyExit=ok && xyField(ecDev,"MSFL",1)==0;
++            xyArmed=false;
++            if (!xyExit) xyPep=0;
++        }
++        if (wasDeepIdle) xyKAfter=xyField(ecDev,"KBBL",2);
+         if (ecDev && ecS0i3Entered) {
+             ecS0i3Entered = false;
+             OSNumber *arg = OSNumber::withNumber(6ull, 32);
+@@ -2148,7 +2250,7 @@
+         const uint8_t hdrType = pci->configRead8(kIOPCIConfigHeaderType) & 0x7Fu;
+         const bool isBridge = (hdrType == 1u);
+ 
+-        if (vid == 0x1002u && did == 0x15bfu)
++        if (!isBridge && vid == 0x1002u && did == 0x1900u)
+             gSt.vgaPmcsr = static_cast<int>(pci->configRead16(pmCap + 4));
+ 
+         // Graduated opt-in D3hot bitmask (debug.phxs0ix_d3hot):
+@@ -2156,9 +2258,9 @@
+         //   0x02: internal bridges 0:8.2 (GP18/IPU) & 0:8.3 (GP19/USB4+XHC)
+         //   0x04: NVMe root port 0:1.2 (1022:14ed GPP1)
+         //   0x08: AMD PSP 3:0.2 (1022:15c7 APSP)
+-        //   0x10: Radeon 780M VGA 3:0.0 (1002:15bf) [requires PMCSR.No_Soft_Reset]
++        //   0x10: Radeon 780M VGA 3:0.0 (1002:1900) [requires PMCSR.No_Soft_Reset]
+         //   0x20: GPU internal bridge 0:8.1 (GP17)  [only when 0x10 also set]
+-        //   0x40: Intel AX200 WLAN 2:0.0 (8086:2723) + root port 0:2.2 (1022:14ee GPP6)
++        //   0x40: Intel AX210 WLAN (8086:2725) + root port 0:2.2 (1022:14ee GPP6)
+         uint8_t d3Bit = 0;
+         bool reqNsr = false;
+         if ((vid == 0x1002u && did == 0x1640u) || (vid == 0x1022u && did == 0x14ecu)) {
+@@ -2169,12 +2271,12 @@
+             d3Bit = 0x04u;
+         } else if (vid == 0x1022u && did == 0x15c7u) {
+             d3Bit = 0x08u;
+-        } else if (vid == 0x1002u && did == 0x15bfu) {
++        } else if (!isBridge && vid == 0x1002u && did == 0x1900u) {
+             d3Bit = 0x10u;
+             reqNsr = true;
+         } else if (isBridge && bus == 0 && dev == 8 && fn == 1) {
+             d3Bit = 0x20u;
+-        } else if ((vid == 0x8086u && did == 0x2723u) || (isBridge && bus == 0 && dev == 2 && fn == 2)) {
++        } else if ((!isBridge && vid == 0x8086u && did == 0x2725u && dev == 0 && fn == 0) || (isBridge && vid == 0x1022u && did == 0x14eeu && bus == 0 && dev == 2 && fn == 2)) {
+             d3Bit = 0x40u;
+         }
+ 
+@@ -2637,6 +2739,7 @@
+ 
+ void PhxS0ix::pciSleep() {
+     size_t pos = 0;
++    unsigned xyPm[2]={0x10000,0x10000};
+     gLastPciD0[0] = '\0';
+     int putD3 = 0;
+     const uint32_t mask = static_cast<uint32_t>(gD3Hot);
+@@ -2692,6 +2795,7 @@
+             const uint16_t pm = sl.dev->configRead16(sl.pmCap + 4);
+             if (pm == 0xFFFFu)
+                 continue;
++            if (sl.vid==0x1022 && (sl.did==0x15b9 || sl.did==0x15ba)) xyPm[sl.did-0x15b9]=pm;
+             if ((pm & 3u) == 0 || sl.d3Set) {
+                 if (pos + 36 < sizeof(gLastPciD0)) {
+                     int w = snprintf(gLastPciD0 + pos, sizeof(gLastPciD0) - pos,
+@@ -2705,7 +2809,9 @@
+     }
+     gSt.d3HotCount = putD3;
+     if (pos == 0)
++
+         snprintf(gLastPciD0, sizeof(gLastPciD0), "all-D3");
++    snprintf(xyUsb,sizeof(xyUsb),"15b9=%x 15ba=%x (10000=unknown)",xyPm[0],xyPm[1]);
+ }
+ 
+ void PhxS0ix::pciWake() {
+@@ -2795,7 +2901,8 @@
+ }
+ 
+ bool PhxS0ix::ensureRootPciAndEcRam() {
+-    // 1. Map ERAX 0xFE0B0400 (DSDT EC RAM) once if not yet mapped
++    // HPT uses EmbeddedControl fields. Never map Wujie's physical ERAX window.
++#if 0
+     if (!gEcRamReg) {
+         IOMemoryDescriptor *emd = IOMemoryDescriptor::withPhysicalAddress(0xFE0B0400ull, 0x100u, kIODirectionInOut);
+         if (emd) {
+@@ -2828,6 +2935,7 @@
+         }
+     }
+ 
++#endif
+     // 2. Find & retain AMD Phoenix Root Complex (00:00.0, 1022:14e8) once
+     if (!rootPciDev) {
+         OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
+@@ -2894,6 +3002,7 @@
+ void PhxS0ix::earlyRsmuInit(thread_call_param_t self, thread_call_param_t attemptParam) {
+     PhxS0ix *me = static_cast<PhxS0ix *>(self);
+     const uintptr_t attempt = reinterpret_cast<uintptr_t>(attemptParam);
++    if (!gRsmuAuto) return;
+     if (!me->ensureRootPciAndEcRam() || !gEcRamReg) {
+         if (attempt < 6u && me->earlyRsmuCall) {
+             uint64_t dl = 0;
+@@ -3529,7 +3638,7 @@
+     }
+     if (gpeAddedMask) {
+         const uint32_t cur = pioInl(kPortGpe0En);
+-        pioOutl(kPortGpe0En, cur & ~gpeAddedMask);
++        if (cur != 0xffffffffu) pioOutl(kPortGpe0En, cur & ~gpeAddedMask);
+         gpeAddedMask = 0;
+     }
+     traceMarkSync(kTrActive);
