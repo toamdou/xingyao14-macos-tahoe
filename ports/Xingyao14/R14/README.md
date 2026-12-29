@@ -27,6 +27,8 @@
 
 ## 构建和使用
 
+准备完下述构建产物和本机文件后，在可信构建机执行 `bash manifest.sh` 生成 SHA256SUMS。校验清单用于检查传输和文件完整性。
+
 在独立工作目录用绝对路径运行 `bash build.sh SDK目录 无界目录 USB4目录 FACP1.aml XY74Panel.kext`。最后一个参数为原版星耀 1.5.0。R14 仅接受指定 R13 文件版本，依赖私有 `esp.id`、OpenCore 1.0.8 的 `ocvalidate` 和本机 SHA256SUMS。构建脚本从相邻 R13 目录取事务工具，主程序重建并检查 AuxKC 中的 PhxAccel UUID 和原有扩展清单。`test_update.py` 使用本地历史目录副本和模拟内核集合，实机安装另外调用 kmutil。
 
 本机已执行 `安装升级.command` 和 `扩展.command`，无需重复执行。启动后等待 `/var/db/phxboot.pending` 和 `/var/db/vcnboot.pending` 消失，再执行 `bash 验收.command`。`bash 验收.command media` 还会使用相邻 R14-Diagnostics 中的本机测试程序及四条样本。`arm-once.sh` 注册一次性用户登录采样，下一次启动登录时移除自己的 LaunchAgent 文件，约 15 分钟内每 10 秒记录状态到 `~/Library/Logs/Xingyao-R14/`。不阻止睡眠，睡眠会拉长采样时间。`底层采集.command` 另需管理员授权，原始日志和 IORegistry 不要提交。
