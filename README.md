@@ -26,4 +26,6 @@
 
 ## FT9365 与 AV1 增量 · 2026-12-29
 
-[FT9365 实验分支](https://github.com/toamdou/NativeTouchID/tree/ft9365-port) 已在星耀通过系统设置录入、边缘阶段和一次普通匹配，用户确认锁屏解锁成功。未登记手指拒识与 sudo 尚未验收。请勿导入旧槽作为登录凭据。AV1 编码已在初始化 Metal 的进程内恢复自动注册，单独使用 VideoToolbox 仍有缺口。
+**[下载 FT9365 一键安装包](https://raw.githubusercontent.com/toamdou/NativeTouchID/ft9365-port/FT9365.zip)** · 星耀 14 H 255、Tahoe、OpenCore 1.0.8、Lilu 和 `2808:1579` 首次安装适用。解压后双击 `Install-FT9365.command` 并授权，成功后手动重启，到「系统设置 → 触控 ID 与密码」录入指纹。驱动、服务和 `sudo` 一并配置。[适用范围、校验与回退](https://github.com/toamdou/NativeTouchID/blob/ft9365-port/STATUS-FT9365.md)。
+
+[FT9365 分支](https://github.com/toamdou/NativeTouchID/tree/ft9365-port) 已在星耀验证系统设置录入、边缘阶段、锁屏解锁、一次未登记手指拒识和本地终端 `sudo` 指纹认证。PAM 保留密码回退。AV1 编码已在初始化 Metal 的进程内恢复自动注册，单独使用 VideoToolbox 仍有缺口。
