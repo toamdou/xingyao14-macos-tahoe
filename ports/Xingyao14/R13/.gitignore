@@ -1,2 +1,7 @@
 build/
 payload/
+bt/
+ocvalidate
+esp.id
+SHA256SUMS
+__pycache__/
