@@ -26,3 +26,9 @@ clang -fobjc-arc probe.m -framework ColorSync -framework CoreGraphics -framework
 ```
 
 每次启动独立进程。`local` 成功只证明插件能工作。默认会话必须另测。外屏、控制中心与 Nahimic 沿用原定范围。
+
+`av1-path.sh check` 已在星耀核对原始插件三个文件的 SHA-256 和签名。候选补丁需要单独确认安装，尚未应用。`install` 仅在目标缺失时备份源包并新建 v62 要求的只读副本，避免更改 R14 回退指纹。`undo` 核对副本后移回备份目录。安装后仍要分别复测 `metal` 与 `plain`，不加载 Metal 的进程可能无法自动注册。
+
+## IRQ 计数复核
+
+Build 78 在等待期限内未观察到 IRQ epoch 变化时累加 `fallbacks`。等待上限为剩余请求时间和 4000 µs 中较短者。该计数不能直接换算为丢帧次数。14:46 启动后的两次电池快照间新增 6636 次唤醒、75 次回退，溢出和恢复均为 0。屏幕共享仍活跃，不能据此推断静置功耗。
