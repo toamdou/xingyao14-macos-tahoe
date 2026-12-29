@@ -2,7 +2,7 @@
 
 [R15 源码与升级说明](ports/Xingyao14/R15/) · [OpenUSB4 星耀分支](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [版本索引](ports/Xingyao14/) · [English](README_EN.md)
 
-适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。**R15 已安装，系统默认路径已加载 Metal v62 并通过 M15A**。待重启验证 WindowServer、内屏识别、亮度、刷新率和睡醒。
+适用机型为 **P916F-HPT-R**，显卡 `1002:1900`，32 GB 内存，三星 SDC4203 OLED，Intel AX210，ALC256。当前对照系统为 macOS Tahoe 26.7.6 `25G5511c`。**R15 已启动，WindowServer 已加载 Metal v62，内屏恢复 120 Hz 与 ColorSync 识别**。AV1 默认编码、无线连续互通和深睡仍有缺口，详见[实机验收](ports/Xingyao14/R15/AUDIT.md)。
 
 ## 2026-12-29 进度
 
