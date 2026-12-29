@@ -106,7 +106,7 @@
 +SYSCTL_INT(_debug, OID_AUTO, xy24_kb_wake, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKAfter, 0, "P916F kb_wake");
 +static int xyRead(struct sysctl_oid *, void *, int, struct sysctl_req *);
 +SYSCTL_PROC(_debug, OID_AUTO, xy24_kb, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xyRead, "I", "P916F firmware keyboard level 0/1/2, -1 unknown");
-+SYSCTL_PROC(_debug, OID_AUTO, xy24_usb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, xyUsb, 0, statSysctl, "A", "XHC0/1 PMCSR before bridge suspend");
++SYSCTL_PROC(_debug, OID_AUTO, xy24_usb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, xyUsb, 0, statSysctl, "A", "XHC0/1/3/4 and NHI0/1 PMCSR before bridge suspend");
  SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_pci_d0, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
              gLastPciD0, 0, statSysctl, "A", "PCI devices in D0 at onSleep()");
  SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_raw_metrics, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
@@ -309,33 +309,36 @@
              d3Bit = 0x40u;
          }
  
-@@ -2637,6 +2739,7 @@
+@@ -2637,6 +2739,8 @@
  
  void PhxS0ix::pciSleep() {
      size_t pos = 0;
-+    unsigned xyPm[2]={0x10000,0x10000};
++    constexpr uint16_t xyDevices[]={0x15b9,0x15ba,0x15c0,0x15c1,0x1668,0x1669};
++    unsigned xyPm[6]={0x10000,0x10000,0x10000,0x10000,0x10000,0x10000};
      gLastPciD0[0] = '\0';
      int putD3 = 0;
      const uint32_t mask = static_cast<uint32_t>(gD3Hot);
-@@ -2692,6 +2795,7 @@
+@@ -2692,6 +2796,9 @@
              const uint16_t pm = sl.dev->configRead16(sl.pmCap + 4);
              if (pm == 0xFFFFu)
                  continue;
-+            if (sl.vid==0x1022 && (sl.did==0x15b9 || sl.did==0x15ba)) xyPm[sl.did-0x15b9]=pm;
++            // Record the existing sample only. Do not change D3 or touch any USB device.
++            if (!sl.isBridge && sl.vid==0x1022)
++                for (unsigned j=0;j<6;++j) if (sl.did==xyDevices[j]) xyPm[j]=pm;
              if ((pm & 3u) == 0 || sl.d3Set) {
                  if (pos + 36 < sizeof(gLastPciD0)) {
                      int w = snprintf(gLastPciD0 + pos, sizeof(gLastPciD0) - pos,
-@@ -2705,7 +2809,9 @@
+@@ -2705,7 +2812,9 @@
      }
      gSt.d3HotCount = putD3;
      if (pos == 0)
 +
          snprintf(gLastPciD0, sizeof(gLastPciD0), "all-D3");
-+    snprintf(xyUsb,sizeof(xyUsb),"15b9=%x 15ba=%x (10000=unknown)",xyPm[0],xyPm[1]);
++    snprintf(xyUsb,sizeof(xyUsb),"15b9=%x 15ba=%x 15c0=%x 15c1=%x 1668=%x 1669=%x (10000=unknown)",xyPm[0],xyPm[1],xyPm[2],xyPm[3],xyPm[4],xyPm[5]);
  }
  
  void PhxS0ix::pciWake() {
-@@ -2795,7 +2901,8 @@
+@@ -2795,7 +2904,8 @@
  }
  
  bool PhxS0ix::ensureRootPciAndEcRam() {
@@ -345,7 +348,7 @@
      if (!gEcRamReg) {
          IOMemoryDescriptor *emd = IOMemoryDescriptor::withPhysicalAddress(0xFE0B0400ull, 0x100u, kIODirectionInOut);
          if (emd) {
-@@ -2828,6 +2935,7 @@
+@@ -2828,6 +2938,7 @@
          }
      }
  
@@ -353,7 +356,7 @@
      // 2. Find & retain AMD Phoenix Root Complex (00:00.0, 1022:14e8) once
      if (!rootPciDev) {
          OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
-@@ -2894,6 +3002,7 @@
+@@ -2894,6 +3005,7 @@
  void PhxS0ix::earlyRsmuInit(thread_call_param_t self, thread_call_param_t attemptParam) {
      PhxS0ix *me = static_cast<PhxS0ix *>(self);
      const uintptr_t attempt = reinterpret_cast<uintptr_t>(attemptParam);
@@ -361,7 +364,7 @@
      if (!me->ensureRootPciAndEcRam() || !gEcRamReg) {
          if (attempt < 6u && me->earlyRsmuCall) {
              uint64_t dl = 0;
-@@ -3529,7 +3638,7 @@
+@@ -3529,7 +3641,7 @@
      }
      if (gpeAddedMask) {
          const uint32_t cur = pioInl(kPortGpe0En);
