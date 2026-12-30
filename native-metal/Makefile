@@ -46,103 +46,11 @@ COMPILER_OBJS := $(BUILD_DIR)/mtlb_parser.o \
                  $(BUILD_DIR)/phx_color_layout.o
 endif
 
-.PHONY: all test-unit test-hw run-hw test-air-parse test-air-hw run-air-hw test-gfx-compile test-hw-render run-hw-render bundle nvmtl-bundle test-bundle test-m5b-apps test-m7c-ws run-bundle sweep-apps bench-ab clean
-
-all: test-unit test-hw test-air-parse test-bundle test-m5b-apps test-m7c-ws $(if $(MESA_ACO_BUILD),test-air-hw test-gfx-compile test-hw-render bundle nvmtl-bundle)
+.PHONY: all clean bundle nvmtl-bundle
+all: nvmtl-bundle
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
-
-$(BUILD_DIR)/test_va_alloc: $(SRC_BACKEND) tests/test_va_alloc.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC_BACKEND) tests/test_va_alloc.c $(FRAMEWORKS) -o $@
-
-$(BUILD_DIR)/test_pm4_unit: $(SRC_PM4) tests/test_pm4_unit.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC_PM4) tests/test_pm4_unit.c -o $@
-
-$(BUILD_DIR)/test_gfx_pm4_unit: $(SRC_PM4) $(SRC_GFX) tests/test_gfx_pm4_unit.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC_PM4) $(SRC_GFX) tests/test_gfx_pm4_unit.c -o $@
-
-$(BUILD_DIR)/test_planner_unit: $(SRC_PLANNER) tests/test_planner_unit.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC_PLANNER) tests/test_planner_unit.c -o $@
-
-$(BUILD_DIR)/test_slab_unit: src/backend/phx_slab.c tests/test_slab_unit.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANFLAGS) src/backend/phx_slab.c tests/test_slab_unit.c -pthread -o $@
-
-$(BUILD_DIR)/test_hw_compute: $(SRC_BACKEND) $(SRC_PM4) tests/test_hw_compute.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SRC_BACKEND) $(SRC_PM4) tests/test_hw_compute.c $(FRAMEWORKS) -o $@
-
-$(BUILD_DIR)/test_air_parse: $(AIR_PARSE_SRC) tests/test_air_parse.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(SANFLAGS) $(AIR_INCS) $(AIR_PARSE_SRC) tests/test_air_parse.cpp -lz -o $@
-
-test-unit: $(BUILD_DIR)/test_va_alloc $(BUILD_DIR)/test_pm4_unit $(BUILD_DIR)/test_gfx_pm4_unit $(BUILD_DIR)/test_planner_unit $(BUILD_DIR)/test_slab_unit
-	./$(BUILD_DIR)/test_va_alloc
-	./$(BUILD_DIR)/test_pm4_unit
-	./$(BUILD_DIR)/test_gfx_pm4_unit
-	./$(BUILD_DIR)/test_planner_unit
-	./$(BUILD_DIR)/test_slab_unit
-
-test-air-parse: $(BUILD_DIR)/test_air_parse
-	./$(BUILD_DIR)/test_air_parse
-
-test-hw: $(BUILD_DIR)/test_hw_compute
-
-run-hw: test-hw
-	./$(BUILD_DIR)/test_hw_compute
-
-$(BUILD_DIR)/test_bundle_mtlprobe: tests/test_bundle_mtlprobe.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(BUNDLE_FW) -framework MetalPerformanceShaders -o $@
-
-test-bundle: $(BUILD_DIR)/test_bundle_mtlprobe
-
-$(BUILD_DIR)/test_m5b_apps: tests/test_m5b_apps.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m5b-apps: $(BUILD_DIR)/test_m5b_apps
-
-$(BUILD_DIR)/test_m7c_windowserver: tests/test_m7c_windowserver.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m7c-ws: $(BUILD_DIR)/test_m7c_windowserver
-
-$(BUILD_DIR)/test_m9_features: tests/test_m9_features.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m9: $(BUILD_DIR)/test_m9_features
-
-$(BUILD_DIR)/test_m10a_unified_memory: tests/test_m10a_unified_memory.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m10a: $(BUILD_DIR)/test_m10a_unified_memory
-
-$(BUILD_DIR)/test_m10b_cache_and_rt_ift: tests/test_m10b_cache_and_rt_ift.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m10b: $(BUILD_DIR)/test_m10b_cache_and_rt_ift
-
-$(BUILD_DIR)/test_m11a_mps_sdpa: tests/test_m11a_mps_sdpa.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m11a: $(BUILD_DIR)/test_m11a_mps_sdpa
-
-$(BUILD_DIR)/test_m11b_wmma_gemm: tests/test_m11b_wmma_gemm.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-m11b: $(BUILD_DIR)/test_m11b_wmma_gemm
-
-$(BUILD_DIR)/test_coreimage_kernels: tests/test_coreimage_kernels.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -framework CoreImage -framework CoreGraphics -o $@
-
-test-coreimage: $(BUILD_DIR)/test_coreimage_kernels
-
-$(BUILD_DIR)/test_minimize_stress: tests/test_minimize_stress.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-test-minimize-stress: $(BUILD_DIR)/test_minimize_stress
-
-$(BUILD_DIR)/bench_radv_vs_native: tests/bench_radv_vs_native.mm | $(BUILD_DIR)
-	$(CXX) $(OBJCXXFLAGS) $< $(APPS_FW) -o $@
-
-bench-ab: $(BUILD_DIR)/bench_radv_vs_native
 
 ifdef MESA_ACO_BUILD
 $(BUILD_DIR)/mtlb_parser.o: $(AIR_ROOT)/src/mtlb_parser.cpp | $(BUILD_DIR)
@@ -189,28 +97,6 @@ $(BUILD_DIR)/gfx11_gfx.o: src/pm4/gfx11_gfx.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/phx_planner.o: src/planner/phx_planner.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/test_air_aco_hw: $(COMPILER_OBJS) $(BUILD_DIR)/phx_va_alloc.o $(BUILD_DIR)/phx_transport.o $(BUILD_DIR)/gfx11_pm4.o tests/test_air_aco_hw.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(AIR_INCS) tests/test_air_aco_hw.cpp $(COMPILER_OBJS) \
-		$(BUILD_DIR)/phx_va_alloc.o $(BUILD_DIR)/phx_transport.o $(BUILD_DIR)/gfx11_pm4.o \
-		$(MESA_ACO_LIBS) $(FRAMEWORKS) -o $@
-
-$(BUILD_DIR)/test_gfx_compile_unit: $(COMPILER_OBJS) tests/test_gfx_compile_unit.cpp | $(BUILD_DIR)
-	$(CXX) $(COMPILER_FLAGS) tests/test_gfx_compile_unit.cpp $(COMPILER_OBJS) \
-		$(MESA_ACO_LIBS) -o $@
-
-$(BUILD_DIR)/sweep_real_apps: $(COMPILER_OBJS) tests/sweep_real_apps.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(AIR_INCS) tests/sweep_real_apps.cpp $(COMPILER_OBJS) \
-		$(MESA_ACO_LIBS) -o $@
-
-sweep-apps: $(BUILD_DIR)/sweep_real_apps
-	./$(BUILD_DIR)/sweep_real_apps
-
-$(BUILD_DIR)/test_hw_render: $(COMPILER_OBJS) $(BUILD_DIR)/phx_va_alloc.o $(BUILD_DIR)/phx_transport.o $(BUILD_DIR)/gfx11_pm4.o $(BUILD_DIR)/gfx11_gfx.o $(BUILD_DIR)/phx_planner.o tests/test_hw_render.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(MESA_ISYS) $(AIR_INCS) tests/test_hw_render.cpp $(COMPILER_OBJS) \
-		$(BUILD_DIR)/phx_va_alloc.o $(BUILD_DIR)/phx_transport.o $(BUILD_DIR)/gfx11_pm4.o \
-		$(BUILD_DIR)/gfx11_gfx.o $(BUILD_DIR)/phx_planner.o \
-		$(MESA_ACO_LIBS) $(RENDER_FW) -o $@
 
 $(BUILD_DIR)/PhxMTLDevice.o: src/frontend/PhxMTLDevice.mm src/frontend/PhxMTLInternal.h | $(BUILD_DIR)
 	$(CXX) $(OBJCXXFLAGS) -c $< -o $@
@@ -279,21 +165,6 @@ bundle: $(BUNDLE_BIN)
 
 nvmtl-bundle: $(NVMTL_BUNDLE_BIN)
 
-run-bundle: bundle test-bundle
-	./$(BUILD_DIR)/test_bundle_mtlprobe
-
-test-air-hw: $(BUILD_DIR)/test_air_aco_hw
-
-run-air-hw: test-air-hw
-	./$(BUILD_DIR)/test_air_aco_hw
-
-test-gfx-compile: $(BUILD_DIR)/test_gfx_compile_unit
-	./$(BUILD_DIR)/test_gfx_compile_unit
-
-test-hw-render: $(BUILD_DIR)/test_hw_render
-
-run-hw-render: test-hw-render
-	./$(BUILD_DIR)/test_hw_render
 endif
 
 clean:

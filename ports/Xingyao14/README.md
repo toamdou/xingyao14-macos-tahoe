@@ -1,13 +1,7 @@
-# 星耀 14 移植索引
+# 星耀 14 当前源码
 
-| 版本 | 用途 |
-|---|---|
-| [R15](R15/) | 已启动，Metal v62、H 255 动态调度、SDC4203 与 120 Hz 已确认。见[实机验收](R15/AUDIT.md) |
-| [R14](R14/) | 第二次启动已恢复 Metal，内屏识别与亮度修复待重测。PhxS0ix 22.2.1、Build 78、Native Metal v60、VCN、OLED、触控板及无线对照 |
-| [R13](R13/) | R14 文件基线。PhxS0ix 22.1、Build 77、H 255 调度测试、蓝牙对照和回滚工具 |
-| [R12 实机状态](../../README.md) | 已启动的 Metal v57 与双 NHI 自动模式基线。完整安装包和个人 EFI 留在本机 |
-| [OpenUSB4](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) | 最新 USB4 源码和 WD19TB 实测记录 |
-| [R11](R11/) | 历史睡眠和 USB4 代码，保留用于对照 |
-| [R10 与 R10.1](History.md) | 早期引导、面板、驱动和安装记录 |
+[安装与下载](../../README.md) · [历史版本快照](https://github.com/toamdou/xingyao14-macos-tahoe/tree/ac623e267c664e3549c7b68c72be97df43f03e27/ports/Xingyao14)
 
-无界的上游实现与星耀的板级差异见 [R13 说明](R13/README.md)。
+`Current/R28/src` 保留 PhxAccel、唤醒及电源键源码。`Current/R32` 包含睡眠和面板代码。面板源码需要从匹配的本机 SDC4203 EDID 生成 panel-edid.hpp。`Current/runtime` 和 `Current/LaunchDaemons` 是总包的服务实现。
+
+`Current/R36/bringup` 为后续调频候选，未作为默认发行二进制。B85 的上游基础见 [ecebbb5](https://github.com/lhdswl/mechrevo-wujie14-macos-tahoe/tree/ecebbb5/scripts/macmini)。`R38` 是旧维护包授权路径的源码记录，当前安装请用仓库根目录或发行包入口。源码目录需要外部 SDK 和上游依赖，不保证逐字节复现发行包。
