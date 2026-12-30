@@ -7,7 +7,6 @@
 #include <mach-o/loader.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
-#include "ChargeControl.hpp"
 #include "PanelAux.hpp"
 #include "PanelRefresh.hpp"
 #include "panel-edid.hpp"
@@ -673,7 +672,6 @@ void onKextLoad(void *, KernelPatcher &patcher, size_t id, mach_vm_address_t bas
 
 const char *disableArgs[] = {"-xypaneloff"};
 void start() {
-    charge::start();
     if (!checkKernelArgument("-xypanel")) return;
     useHiDPI = checkKernelArgument("-xyhidpi");
     tryHighRefresh = checkKernelArgument("-xy120hz");
@@ -699,4 +697,3 @@ PluginConfiguration ADDPR(config) {
     disableArgs, arrsize(disableArgs), nullptr, 0, nullptr, 0,
     KernelVersion::Tahoe, KernelVersion::Tahoe, start,
 };
-

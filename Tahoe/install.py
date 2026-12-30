@@ -110,7 +110,7 @@ def configure(tmp,efi,chosen):
                 idx=active.index('SMCBatteryManager.kext');need(active.index('Lilu.kext')<active.index('VirtualSMC.kext')<idx,'Lilu / VirtualSMC 顺序')
             rows.insert(idx,plist(parts/key/'entry.plist'))
             args=p['NVRAM']['Add'][nv]['boot-args'].split()
-            for arg in {'USB4':['-xyusb4cm','xyusb4p1=5','xyusb4p2=5'],'Battery':['-xychargeprobe','-xychargewrite']}.get(key,[]):
+            for arg in {'USB4':['-xyusb4cm','xyusb4p1=5','xyusb4p2=5']}.get(key,[]):
                 if not any(x.split('=')[0]==arg.split('=')[0] for x in args):args.append(arg)
             p['NVRAM']['Add'][nv]['boot-args']=' '.join(args)
     if 'CPU' in chosen:cpu_profile(p)

@@ -36,20 +36,6 @@ a=a[:i]+'''    dynamic=0; tc=0; healthy=0
     if [[ $clpc_now =~ ^[012]$ ]];then
         if [[ ! -e /var/db/phxboot.pending && ! -e /var/db/vcnboot.pending && $pm == 1 ]];then
 '''+a[j:]
-a=a.replace('        if [[ $(readval phxs0ix_clpc) = 2 ]]; then dynamic', '''        if ((woke));then thmm_after=$((now+8));thmm_last='';fi
-        if ((healthy && now>=${thmm_after:-0})) && [[ $profile != firmware ]];then
-            target=0
-            if [[ $tier == eco || $xy_profile == cool || $low_power == 1 || $profile == lid ]] || ((tc>=85));then target=1
-            elif [[ $tier =~ ^(auto|sprint)$ && $xy_profile != original ]];then
-                if ((ac==0));then target=1;elif [[ $tier == sprint && $profile == performance ]];then target=2;fi
-            fi
-            [[ ! -e $G/xy47-thermal-off ]] || target=0
-            key=$target:$profile:$ac
-            if [[ ${thmm_last:-} != "$key" && ( $target != 0 || -n ${thmm_last:-} || $ac == 0 ) ]];then
-                if sysctl -w "debug.xy47_thmm=$target" >/dev/null 2>&1;then thmm_last=$key;else thmm_after=$((now+60));fi
-            fi
-        fi
-        if [[ $(readval phxs0ix_clpc) = 2 ]]; then dynamic''')
 save('phxcppcd.sh',a)
 i=a.index('    thermal=$(readval xy6_profile)');j=a.index('          1) profile=',i)
 a=a[:i]+'''    thermal=$(readval xy47_ftvl)
@@ -57,5 +43,4 @@ a=a[:i]+'''    thermal=$(readval xy47_ftvl)
     if [[ $thermal =~ ^[123]$ ]];then
         case "$thermal" in
 '''+a[j:]
-a=a.replace('thmm_last=\'\';fi','thmm_last=wake;fi').replace('|| $ac == 0 )','|| $ac == 0 || $(readval xy47_thmm) =~ ^[12]$ )')
 save('phxcppcd.sh',a)
