@@ -1,10 +1,10 @@
 race_policy(){
-    quiet=1400; delay=30; burst=40; threshold=25
-    if [[ $src = *'Battery Power'* ]]; then quiet=1000; delay=10; burst=48; threshold=40; fi
+    mhz=0; quiet=1400; delay=30; burst=40; threshold=25
+    if [[ $src = *'Battery Power'* && ${cap:-race} != race-max ]]; then mhz=1500; quiet=1000; delay=10; burst=48; threshold=40; fi
     if [[ $only_panel != 1 ]]; then
         local hw
         hw=$(readval phxfb1_hw)
-        if [[ ! $hw =~ ^[0-9]+$ ]] || ((hw & 0x333)); then quiet=1400; delay=30; burst=40; threshold=25; fi
+        if [[ ! $hw =~ ^[0-9]+$ ]] || ((hw & 0x333)); then mhz=0; quiet=1400; delay=30; burst=40; threshold=25; fi
     fi
 }
 apply_race(){

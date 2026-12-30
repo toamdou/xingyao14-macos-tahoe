@@ -8,7 +8,9 @@ loaded=read('kmutil','showloaded').upper()
 for k in u.r.P.glob('*.kext'):
  f,=(k/'Contents/MacOS').glob('*');uid=read('dwarfdump','--uuid',f).split()[1];print(k.stem,uid,'loaded' if uid in loaded else 'not loaded');require(uid in loaded,k)
 require('DC01E5A8-63C1-35D0-A58B-9CA0114A22F9' in loaded,'CPPC')
-for dst,src in u.layout(P('offline'))[:-4]:require(fingerprint(dst)==fingerprint(src),dst)
+for dst,src in u.layout(P('offline'))[:-1]:
+ if dst.is_absolute():require(fingerprint(dst)==fingerprint(src),dst)
+require('state = running' in read('launchctl','print','system/local.xingyao.xywake'),'xywake')
 require(u.sha(u.GPU/'phxboot.sh')=='84fac9ae4466e18cd9f23031fbff1fe1d3ffed5c8aa46caf2fc4b4d3fb156a1c','phxboot')
 require(read(h/'tmp/topology')==(h/'topology.txt').read_text().strip(),'selector 30')
 require(re.search(r'"phx-build" = 85\b',read('ioreg','-rc','PhxBringup','-d1')),'B85')

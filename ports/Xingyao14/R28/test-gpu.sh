@@ -11,3 +11,6 @@ for hwstate in 1 2 16 32 256 512 unknown; do race_policy;[[ $quiet = 1400 ]];don
 hwstate=0;race_policy;[[ $quiet = 1000 ]]
 phx_pm_gfxoff_fast=unavailable;if apply_race;then exit 1;fi
 echo 'GPU policy tests passed'
+cap=race;race_policy;[[ $mhz = 1500 ]]
+cap=race-max;race_policy;[[ $mhz = 0 && $threshold = 25 ]]
+cap=race;src='AC Power';race_policy;[[ $mhz = 0 ]]

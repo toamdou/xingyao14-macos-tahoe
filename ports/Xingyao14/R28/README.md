@@ -7,3 +7,7 @@
 * hdmi.py 从本机已适配 hdmid.sh 和 hdmimode.py 生成独立 HDMI 候选。固件路径、HPD、音频和实屏需分别验收。未通过板级验证时维持关闭。test-hdmi.py 使用合成 EDID 和本机计划模板。
 * `bash test-policy.sh`、`bash test-gpu.sh` 使用模拟输入，test-apply.sh 还需要生成的调度守护脚本。dryrun.py 使用本机 payload/base.py 在临时目录演练回退。audit.py 依赖本机 upgrade.py 和配套清单，仅用于重启后实载验收。
 * 实机 B82 独立进程加载 v77，v67–77 共 45 项通过。media.sh 通过 NV12/P010 布局、LRU、真实 IOSurface 映射与释放，未提交视频帧。旧系统 AV1 30 帧硬件编解码作为对照。新系统级驱动、睡眠驻留、锁屏、外屏及能耗尚待验证。
+
+## v79 与星耀唤醒修订
+
+上游增量截止 ecebbb5。B82 上已独立加载 v79，包含 v78 和 v79 的四项测试各一组。控制中心配套 e552a33。启动接管和 NVAccel::resumeDisplay() 保持原样。电源键构建需另备 VoodooI2C/VoodooGPIO 的 fa247b01d4bd581638b7da556a82d6449052d578 版本 VoodooGPIO.hpp 与 linuxirq.h，放入 src/button。仅适用于本板 GPIO 和驱动接口。`clang++ -std=c++17 test-wake.cpp -o tmp/test-wake` 编译离线策略测试。`wake-trace.py` 仅按当前启动的 HID 设备与 PhxFB 电源记录做时间关联。锁屏通知只读取计数，不触发唤醒。不公开实际日志。

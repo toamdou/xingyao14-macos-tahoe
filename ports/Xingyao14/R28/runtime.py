@@ -16,6 +16,8 @@ s=s[:s.index('race_policy(){')]+P('gpu.sh').read_text()+s[s.index('watch_vcn(){'
 s=s.replace('if [[ $healthy = 1 ]]; then\n        gate_and_media','if [[ $healthy = 1 && ! -d $G/.run/hdmid.lock ]]; then\n        gate_and_media')
 s=s.replace('224 32 64 168 216 248 -1 1','224 16 48 136 184 192 -1 1').replace('hold=3500','hold=4000').replace('debug.phxs0ix_clpc_rt_cstate=1 "${args[@]}"','debug.phxs0ix_clpc_rt_cstate=1 debug.phxs0ix_choose_pack=1 debug.phxs0ix_choose_bg_smt=1 "${args[@]}"')
 assert '224 16 48 136 184 192 -1 1' in s and 'hold=4000' in s
+s=s.replace('[[ $cap = race &&','[[ ( $cap = race || $cap = race-max ) &&').replace('race) mhz=0; policy=3;', 'race|race-max) mhz=0; policy=3;')
+assert s.count('$cap = race-max') == 3 and 'race|race-max)' in s
 (p/'phxcppcd.sh').write_text(s)
 s=(b/'recover_vcn.sh').read_text().replace('  ioreg -rc PhxBringup',f"  kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*{g}' >/dev/null || return 1\n  ioreg -rc PhxBringup").replace('(78|82)','85');(p/'recover_vcn.sh').write_text(s)
 for f in p.glob('*.sh'):sp.run(['bash','-n',f],check=True);f.chmod(0o755)
