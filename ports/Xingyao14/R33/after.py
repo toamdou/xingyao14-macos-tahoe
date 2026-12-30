@@ -26,5 +26,12 @@ if __name__=='__main__':
  if sys.argv[1:]!=['--run']:sys.exit(64)
  py=['/usr/bin/python3','-IB']
  audit='R32' if (g/'xywake').read_bytes()==(root/'R32/payload/xywake').read_bytes() else 'R33'
+ if audit=='R33':
+  for version in ('R34','R35'):
+   daemon=root/version/'phxcppcd.sh'
+   if daemon.is_file() and (g/'phxcppcd.sh').read_bytes()==daemon.read_bytes():
+    audit=version
+    run(py+[src.parent/'R34/live.py'])
+    break
  for cmd in (py+[root/audit/'audit.py'],py+[src/'panel.py'],py+[src/'helpers.py'],py+['regression.py'],['/bin/bash','extra-metal.sh'],['/bin/bash','media.sh'],py+[src/'video.py','--codecs'],py+[src/'vp9.py'],py+[src/'events.py']):run(cmd)
- print('R32 postboot regression complete')
+ print(audit,'postboot regression complete')
