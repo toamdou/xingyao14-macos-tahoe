@@ -33,7 +33,15 @@ try:a['residency']=parse(read('sysctl','-n','debug.xy41_time'),cycle)
 except sp.CalledProcessError:a['residency']=None
 irq=read('sysctl','-n','debug.phxs0ix_ioapic_wake');a['inputs']=dict(re.findall(r'\b(irq1_q|irq7_q|irq9_q|pin8|pad|rapid|dsm0|len|mask|dsm7|dsm8|msin|msout|kbin)=([^ ]+)',irq))
 a['pending']=[int(x) for x in re.findall(r' wp(\d+)=',read('sysctl','-n','debug.phxs0ix_gpio_diag'))]
-nodes=plistlib.loads(sp.check_output(['ioreg','-arc','OpenUSB4','-d1'],timeout=6));a['nhi']=[{k:x.get(k) for k in ('AMDControllerFunction','AMDState','XY42SleepD3','XY42PolicyRestored')} for x in nodes]
+nodes=plistlib.loads(sp.check_output(['ioreg','-arc','OpenUSB4','-d1'],timeout=6));a['nhi']=[{k:x.get(k) for k in ('AMDControllerFunction','AMDState','XY42SleepD3','XY42PolicyRestored','XY51SLPR','XY51RouterResult','XY57WakePMCSR','XY57WakeWaitMs')} for x in nodes]
+# R57 may retain the display domain with no SMU table. Preserve the independent SSC evidence.
+try:
+ edge=read('sysctl','-n','debug.xy57_edges')
+ if edge.startswith('cycle='+str(cycle)+' ') and 'fchUs=' in edge:
+  a['edge']=dict(re.findall(r'(\w+)=([^ ]+)',edge))
+  keys57='phx56_totalms phx56_pcims phx56_testms phx56_dcnms phx56_gcms phx56_smutimeouts phx56_testresp phx56_testarg phx56_ifresp phx56_ifversion phx_pm_state phx_pm_updates phx_wake_flags phx_wake_stage phxs0ix_rtc_blocked phxs0ix_hpet_fixes phxs0ix_pmc_scr1_q phxs0ix_pmc_scr4_q phxs0ix_pmc_scr1_act phxs0ix_pmc_scr4_act'.split()
+  a['wake']=dict(zip(keys57,read('sysctl','-n',*['debug.'+k for k in keys57]).splitlines()))
+except (sp.CalledProcessError,sp.TimeoutExpired):pass
 if read('sysctl','-n','debug.phxs0ix_sleeps')!=str(cycle):sys.exit()
 with (d/'cycles.jsonl').open('a+') as f:
  fcntl.flock(f,fcntl.LOCK_EX);f.seek(0);lines=f.readlines()
