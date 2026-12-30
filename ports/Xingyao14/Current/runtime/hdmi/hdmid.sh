@@ -103,7 +103,7 @@ light1() {
     fi
     return
   fi
-  /usr/bin/xcode-select -p >/dev/null 2>&1 && /usr/bin/python3 -I -c 'import sys' || { say "HDMI needs Apple Python 3"; return 1; }
+  /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 -I -c 'import sys' || { say "HDMI runtime missing"; return 1; }
   rm -f $E
   for i in 1 2 3; do
     edid_out=$(./ddcbb edid $E 2>&1) && [ "$(stat -f %z $E 2>/dev/null || echo 0)" -ge 128 ] && break
@@ -114,17 +114,17 @@ light1() {
     say "EDID read failed: skipping hdmi-on to prevent color screen"
     return 1
   fi
-  /usr/bin/python3 -I -c 'import sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if len(b)>=128 and b[:8]==bytes.fromhex("00ffffffffffff00") and len(b)%128==0 and all(sum(b[i:i+128])%256==0 for i in range(0,len(b),128)) else 1)' "$E" || { say "invalid EDID"; return 1; }
+  /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 -I -c 'import sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if len(b)>=128 and b[:8]==bytes.fromhex("00ffffffffffff00") and len(b)%128==0 and all(sum(b[i:i+128])%256==0 for i in range(0,len(b),128)) else 1)' "$E" || { say "invalid EDID"; return 1; }
   rm -rf $PD
   EXTRA_ARG=""; [ -e $D/no-hdmi20 ] && EXTRA_ARG="--maxclk 340000"
-  if /usr/bin/python3 ./hdmimode.py $E $PD $(cat $D/mode 2>/dev/null) $EXTRA_ARG; then
+  if /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 ./hdmimode.py $E $PD $(cat $D/mode 2>/dev/null) $EXTRA_ARG; then
     PCLK=$(awk '{print $3}' $PD/mode.txt 2>/dev/null || echo 0)
     if ! PLANS=$PD ./hdmi-on.sh; then
       if [ "${PCLK:-0}" -gt 340000 ] && [ ! -e $D/no-hdmi20 ]; then
         say "HDMI 2.0 (${PCLK} kHz) failed, falling back to <=340MHz"
-        /usr/bin/python3 -I -c 'import sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if len(b)>=128 and b[:8]==bytes.fromhex("00ffffffffffff00") and len(b)%128==0 and all(sum(b[i:i+128])%256==0 for i in range(0,len(b),128)) else 1)' "$E" || { say "invalid EDID"; return 1; }
+        /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 -I -c 'import sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if len(b)>=128 and b[:8]==bytes.fromhex("00ffffffffffff00") and len(b)%128==0 and all(sum(b[i:i+128])%256==0 for i in range(0,len(b),128)) else 1)' "$E" || { say "invalid EDID"; return 1; }
   rm -rf $PD
-        /usr/bin/python3 ./hdmimode.py $E $PD $(cat $D/mode 2>/dev/null) --maxclk 340000 || return 1
+        /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 ./hdmimode.py $E $PD $(cat $D/mode 2>/dev/null) --maxclk 340000 || return 1
         PLANS=$PD ./hdmi-on.sh || return 1
       else
         return 1
@@ -160,7 +160,7 @@ write_hdmi_file() {
   chmod 644 "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$dst"
 }
-edid_name() { /usr/bin/python3 -c 'import sys
+edid_name() { /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 -c 'import sys
 e=open(sys.argv[1],"rb").read()
 for o in range(54,126,18):
     if e[o:o+3]==b"\0\0\0" and e[o+3]==0xfc: print(e[o+5:o+18].split(b"\n")[0].decode("ascii","replace").strip())' "$E" 2>/dev/null | head -1; }

@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -IB
+#!/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 -IB
 """On-demand controls for the P916F services. No background polling."""
 import os,sys,re,time,subprocess as sp,tempfile,stat
 from pathlib import Path as P

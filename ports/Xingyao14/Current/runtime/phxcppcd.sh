@@ -1,5 +1,5 @@
 #!/bin/bash
-# Adapted phxcppcd. No EC, GPE, ALIB or TDP writes.
+# Adapted phxcppcd. Firmware THMM only, no direct SMU mailbox access.
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
@@ -294,8 +294,8 @@ getctl(){ local v=""; if [[ -f "$ctl/$1" && ! -L "$ctl/$1" ]]; then IFS= read -r
 boot=$(sysctl -n kern.boottime | sed -En 's/.*sec = ([0-9]+),.*/\1/p')
 while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
     src=$(pmset -g batt | head -1)
-    elapsed=-1
-    if [[ $boot =~ ^[0-9]+$ ]]; then elapsed=$(( $(date +%s) - boot )); fi
+    now=$(date +%s);elapsed=-1
+    if [[ $boot =~ ^[0-9]+$ ]]; then elapsed=$(( now - boot )); fi
     case "$src" in
         *"AC Power"*) epp=128 ;;
         *"Battery Power"*) epp=208; if ((elapsed>=0 && elapsed<60)); then epp=128; fi ;;
@@ -303,7 +303,6 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
     esac
     low_power=0
     if ((elapsed>=60)) && pmset -g | grep -Eq '^[[:space:]]*lowpowermode[[:space:]]+1'; then epp=224;low_power=1; fi
-    now=$(date +%s)
     woke=0
     cycle=$(readval phxs0ix_sleeps)
     if ((since>0 && now-since>12)) || [[ -n "$cycle" && $cycle != "${last_cycle:-$cycle}" ]]; then woke=1; last_zc=""; sleep 3; fi
@@ -358,50 +357,18 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
     fi
   fi
 
-  # ---- 14. Zero-GFXOFF GPU Hang Flight Recorder ----
-  # Captures CP/GRBM/PFP/ME/IH/VCN registers to persistent disk ONLY when kills increments
-  # or a GFX/Compute ring accumulates >= 16 pending fences, so even a forced reboot retains
-  # exact wedge diagnostics. debug.phx_hang_stat and debug.phx_ring_diag NEVER wake GFXOFF;
-  # debug.phx_gcfault_stat is queried ONLY when gc_awake=1.
-  if [[ "$woke" -eq 0 ]]; then
-    fr_hang="$(sysctl -n debug.phx_hang_stat 2>/dev/null || true)"
-    fr_ring="$(sysctl -n debug.phx_ring_diag 2>/dev/null || true)"
-    if [[ -n "$fr_hang" ]]; then
-      fr_kills="${fr_hang#kills=}"
-      fr_kills="${fr_kills%% *}"
-      [[ "$fr_kills" =~ ^[0-9]+$ ]] || fr_kills=0
-      fr_gpend=0
-      fr_cpend=0
-      fr_awake=0
-      if [[ "$fr_ring" == *"gfx("* ]]; then
-        _tmp="${fr_ring#*gfx(}"
-        _tmp="${_tmp#*)}"
-        _gpart="${fr_ring#*gfx(}"
-        _gpart="${_gpart%%)*}"
-        if [[ "$_gpart" == *"pend="* ]]; then
-          fr_gpend="${_gpart#*pend=}"
-          fr_gpend="${fr_gpend%% *}"
-          [[ "$fr_gpend" =~ ^[0-9]+$ ]] || fr_gpend=0
-        fi
-        if [[ "$fr_ring" == *"cmp("* ]]; then
-          _cpart="${fr_ring#*cmp(}"
-          _cpart="${_cpart%%)*}"
-          if [[ "$_cpart" == *"pend="* ]]; then
-            fr_cpend="${_cpart#*pend=}"
-            fr_cpend="${fr_cpend%% *}"
-            [[ "$fr_cpend" =~ ^[0-9]+$ ]] || fr_cpend=0
-          fi
-        fi
-        [[ "$fr_ring" == *"gc_awake=1"* ]] && fr_awake=1
+  # Healthy path reads only the cached hang counters.
+  if [[ $woke == 0 ]]; then
+    fr_hang=$(readval phx_hang_stat)
+    if [[ $fr_hang =~ ^kills=([0-9]+) ]]; then
+      fr_kills=${BASH_REMATCH[1]};fr_reason=''
+      if [[ -n $last_hang_kills && $fr_kills -gt $last_hang_kills ]]; then
+        fr_reason="kills:$last_hang_kills->$fr_kills"
       fi
-      fr_reason=""
-      if [[ -n "$last_hang_kills" && "$fr_kills" -gt "$last_hang_kills" ]]; then
-        fr_reason="kills:${last_hang_kills}->${fr_kills}"
-      elif [[ ( "$fr_gpend" -ge 16 || "$fr_cpend" -ge 16 ) && $((now_ts - last_flight_ts)) -ge 10 ]]; then
-        fr_reason="pend:gfx=${fr_gpend},cmp=${fr_cpend}"
-      fi
-      last_hang_kills="$fr_kills"
-      if [[ -n "$fr_reason" ]]; then
+      last_hang_kills=$fr_kills
+      if [[ -n $fr_reason ]]; then
+        fr_ring=$(readval phx_ring_diag);fr_awake=0
+        [[ $fr_ring == *gc_awake=1* ]] && fr_awake=1
         last_flight_ts="$now_ts"
         if [[ -f "$FLIGHT_LOG" ]]; then
           fr_sz="$(stat -f '%z' "$FLIGHT_LOG" 2>/dev/null || echo 0)"
@@ -425,10 +392,10 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
   fi
 
     fi
-    thermal=$(readval xy6_profile)
+    thermal=$(readval xy47_ftvl)
     profile=firmware
-    if [[ $thermal =~ ^([0-9]+)[[:space:]][0-9]+[[:space:]][0-9]+[[:space:]][0-9]+[[:space:]][01]$ ]]; then
-        case "${BASH_REMATCH[1]}" in
+    if [[ $thermal =~ ^[123]$ ]];then
+        case "$thermal" in
           1) profile=balanced ;;
           2) profile=performance
              if ((elapsed>=60 && epp!=224)); then
@@ -452,10 +419,11 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
     if [[ $profile = lid || $low_power = 1 ]] && ((epp<224));then epp=224;fi
     # The HPT has no Wujie ERAX AC bit. Synchronize from pmset instead.
     dynamic=0; tc=0; healthy=0
-    if ((elapsed>=90)) && [[ ! -e /var/db/phxboot.pending && ! -e /var/db/vcnboot.pending && $(readval phx_pm_state) = 1 && $(readval phx_hang_kills) = 0 && $(readval nvaccel_iop_fail) = 0 && $(readval phxfb_zc_faults) = 0 && $(readval nvaccel_iop_ok) =~ ^[1-9][0-9]*$ ]]; then healthy=1; fi
-    if [[ $(readval phxs0ix_clpc) =~ ^[012]$ ]]; then
-        if [[ ! -e /var/db/phxboot.pending && ! -e /var/db/vcnboot.pending && $(readval phx_pm_state) = 1 ]]; then
-            raw=$(readval phx_pm_soc_temp)
+    fields=$(sysctl -n debug.phx_pm_state debug.phx_hang_kills debug.nvaccel_iop_fail debug.phxfb_zc_faults debug.nvaccel_iop_ok debug.phxs0ix_clpc debug.phx_pm_soc_temp 2>/dev/null) || fields=''
+    read -r pm kills fails faults frames clpc_now raw <<< "${fields//$'\n'/ }"
+    if ((elapsed>=90)) && [[ ! -e /var/db/phxboot.pending && ! -e /var/db/vcnboot.pending && $pm:$kills:$fails:$faults == 1:0:0:0 && $frames =~ ^[1-9][0-9]*$ ]];then healthy=1;fi
+    if [[ $clpc_now =~ ^[012]$ ]];then
+        if [[ ! -e /var/db/phxboot.pending && ! -e /var/db/vcnboot.pending && $pm == 1 ]];then
             tc=0
             if [[ $raw =~ ^[1-9][0-9]{2,4}$ ]] && ((raw<=12500)); then tc=$((raw/100)); fi
             if [[ $(readval phxs0ix_clpc_therm_c) =~ ^[0-9]+$ && ${last_tc:-} != "$tc" ]]; then
@@ -486,6 +454,19 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
         fi
         if [[ $(readval phxs0ix_clpc) != "$want" ]]; then
             sysctl -w "debug.phxs0ix_clpc=$want" >/dev/null || echo 'CLPC mode change rejected'
+        fi
+        if ((woke));then thmm_after=$((now+8));thmm_last=wake;fi
+        if ((healthy && now>=${thmm_after:-0})) && [[ $profile != firmware ]];then
+            target=0
+            if [[ $tier == eco || $xy_profile == cool || $low_power == 1 || $profile == lid ]] || ((tc>=85));then target=1
+            elif [[ $tier =~ ^(auto|sprint)$ && $xy_profile != original ]];then
+                if ((ac==0));then target=1;elif [[ $tier == sprint && $profile == performance ]];then target=2;fi
+            fi
+            [[ ! -e $G/xy47-thermal-off ]] || target=0
+            key=$target:$profile:$ac
+            if [[ ${thmm_last:-} != "$key" && ( $target != 0 || -n ${thmm_last:-} || $ac == 0 || $(readval xy47_thmm) =~ ^[12]$ ) ]];then
+                if sysctl -w "debug.xy47_thmm=$target" >/dev/null 2>&1;then thmm_last=$key;else thmm_after=$((now+60));fi
+            fi
         fi
         if [[ $(readval phxs0ix_clpc) = 2 ]]; then dynamic=1; last=dynamic; fi
         choose=1

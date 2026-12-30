@@ -371,6 +371,7 @@ static inline void sendDirectLapicIpi(uint32_t apicId, uint8_t vec) {
 static char gLastSummary[1024] = "init";
 static char gLastBlockers[1024] = "none";
 static int xyPep=1, xyEnter=-1, xyExit=-1, xyKBoot=-1, xyKBefore=-1, xyKAfter=-1;
+static char xyTime[192]="unseen";
 static char xyUsb[128]="unseen";
 static char gLastPciD0[1024] = "none";
 static char gLastRawMetrics[1024] = "none";
@@ -426,6 +427,12 @@ static uint32_t gIrq9HiQuiesce = 0;
 static uint8_t  gEcStsQuiesce  = 0;
 static uint32_t gEcDrainedCnt  = 0;
 static uint8_t  gEcLastCode    = 0;
+#include "input.h"
+static int xyKey=0;
+static uint32_t xyIrq1=~0u,xyBefore=~0u,xyArmed8=~0u,xyAfter=~0u,xyRestored=~0u;
+static unsigned xyRapid=0;
+static int xyRc7=-1,xyRc8=-1,xyIn=-1,xyOut=-1,xyLevelIn=-1;
+static int xyPad=0,xyMask=-1,xyDsmRc=-1,xyMaskLength=-1,xyDecision=-1;
 static uint32_t gGpio0Quiesce  = 0;
 static uint32_t gGpio0Wake     = 0;
 static uint32_t gWsts0Wake     = 0;
@@ -990,6 +997,7 @@ static void amdPmCPUHalt(void) {
             pioOutw(kPortPm1Sts, kPm1RtcBit); // write-1-clear any pending RTC_STS after masking RTC_EN
             gSt.rtcBlocked++;
         }
+        xyIrq1 = ioapicRead(0x12u); // IRQ1 low redirection word, BSP quiesced only
         gIrq7Quiesce   = ioapicRead(0x1Eu);
         gIrq7HiQuiesce = ioapicRead(0x1Fu);
         gIrq9Quiesce   = ioapicRead(0x22u);
@@ -1039,7 +1047,7 @@ static void amdPmCPUHalt(void) {
                 const uint32_t sav = gFchGpioReg[p];
                 if (sav == 0xFFFFFFFFu) return;
                 savOut = sav;
-                uint32_t v = sav | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 28) | (1u << 29);
+                uint32_t v = (sav & ~xy41::status) | (1u << 11) | (1u << 12) | (1u << 13);
                 if (gGpioWake & 2)
                     v = (v & ~(7u << 8)) | (1u << 9); // Edge, ActiveLow
                 gFchGpioReg[p] = v;
@@ -1057,6 +1065,26 @@ static void amdPmCPUHalt(void) {
                 }
             }
         }
+        bool added8=false;
+        xyBefore=xyArmed8=xyAfter=xyRestored=~0u;
+        xyDecision=0;
+        if (gFchGpioReg && armedP1 && p1==0 && p2==-1 && gGpioWake==1) {
+            xyBefore=gFchGpioReg[8];
+            if (xyPad==1 && gOsHint==1 && xyRapid<2) {
+                xyDecision=1;
+                if (xy41::eligible(xyBefore) || xyBefore==0x08150800u) {
+                    gFchGpioReg[8]=xy41::enable(xyBefore);
+                    added8=true;
+                    xyDecision=2;
+                }
+            }
+            xyArmed8=gFchGpioReg[8];
+            if(added8 && !(xyArmed8 & xy41::wake)) xyDecision=3;
+        }
+        // Only the observed HPT masked edge route. Retain vector, target and polarity.
+        xyKey=0;
+        bool kbc=gOsHint && xyIrq1==0x12041u && !(pioInb(0x64u)&0xc3u);
+        if(kbc) ioapicWrite(0x12u,xyIrq1 & ~0x10000u);
         __atomic_store_n(&gWake[0].flag, kWakeWaiting, __ATOMIC_RELEASE);
         lcpu->state   = LCPU_HALT;
         lcpu->stopped = TRUE;
@@ -1100,6 +1128,11 @@ static void amdPmCPUHalt(void) {
             }
         }
 
+        if(kbc){
+            unsigned status=pioInb(0x64u);
+            ioapicWrite(0x12u,xyIrq1);
+            xyKey=(status & 0xe1u)==1u;
+        }
         if (gFchGpioReg != nullptr) {
             gGpio0Wake = gFchGpioReg[0];
             gWsts0Wake = gFchGpioReg[0x2F8 / 4];
@@ -1116,9 +1149,18 @@ static void amdPmCPUHalt(void) {
                     }
                 }
             }
+            xyAfter=gFchGpioReg[8];
+            if (added8 && xyAfter!=~0u) {
+                gFchGpioReg[8]=xy41::restore(xyAfter);
+                xyRestored=gFchGpioReg[8];
+                const bool only8=gWakePinCount==1 && gWakePinIdx[0]==8;
+                const bool quick=gTscPerMs && (readTsc()-t0)<2000ull*gTscPerMs;
+                xyRapid=xy41::streak(xyRapid,quick?0u:2000u,only8);
+                if (xyRestored & xy41::wake) xyRapid=2;
+            } else if(added8) xyRapid=2;
             // Preserve pending W1C indications for the owning interrupt controller.
             if (armedP1) { gFchGpioReg[p1] = savP1 & ~0x30000000u; (void)gFchGpioReg[p1]; }
-            if (armedP2) { gFchGpioReg[p2] = savP2 | 0x30000000u; (void)gFchGpioReg[p2]; }
+            if (armedP2) { gFchGpioReg[p2] = savP2 & ~xy41::status; (void)gFchGpioReg[p2]; }
             if (armedP1 || armedP2) { gFchGpioReg[63] = gFchGpioReg[63] | (1u << 29); (void)gFchGpioReg[63]; }
         }
         if (unmaskedIrq7)
@@ -1394,8 +1436,25 @@ SYSCTL_INT(_debug, OID_AUTO, xy24_exited, CTLFLAG_RD | CTLFLAG_LOCKED, &xyExit, 
 SYSCTL_INT(_debug, OID_AUTO, xy24_kb_boot, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKBoot, 0, "P916F kb_boot");
 SYSCTL_INT(_debug, OID_AUTO, xy24_kb_sleep, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKBefore, 0, "P916F kb_sleep");
 SYSCTL_INT(_debug, OID_AUTO, xy24_kb_wake, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKAfter, 0, "P916F kb_wake");
+static int xyAxSysctl(struct sysctl_oid *,void *,int,struct sysctl_req *);
+SYSCTL_PROC(_debug, OID_AUTO, xy32_ax210, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xyAxSysctl, "I", "P916F AX210 link ASPM only");
+static int xyStep=-1;
+SYSCTL_INT(_debug, OID_AUTO, xy41_pad, CTLFLAG_RW | CTLFLAG_LOCKED, &xyPad, 0, "HPT verified TPDD wake only");
+SYSCTL_INT(_debug, OID_AUTO, xy32_pep_stage, CTLFLAG_RD | CTLFLAG_LOCKED, &xyStep, 0, "P916F PEP stage");
+
+static int xyRequested=-1,xyApplied=-1,xyDptc=-1;
+static int xyFw(struct sysctl_oid *,void *,int,struct sysctl_req *);
+SYSCTL_PROC(_debug, OID_AUTO, xy47_ftvl, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xyFw, "I", "HPT EC0 thermal mode");
+static int xyLamp(struct sysctl_oid *,void *,int,struct sysctl_req *);
+SYSCTL_PROC(_debug, OID_AUTO, xy47_lamp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xyLamp, "I", "KBBL saved level, write 1 park or 0 restore");
+static int xyThermal(struct sysctl_oid *,void *,int,struct sysctl_req *);
+SYSCTL_INT(_debug, OID_AUTO, xy47_key, CTLFLAG_RD | CTLFLAG_LOCKED, &xyKey, 0, "KBC0 data pending on wake");
+SYSCTL_PROC(_debug, OID_AUTO, xy47_thmm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xyThermal, "I", "EC0.THMM request 0 firmware 1 balanced 2 performance if allowed");
+SYSCTL_INT(_debug, OID_AUTO, xy47_target, CTLFLAG_RD | CTLFLAG_LOCKED, &xyApplied, 0, "Last THMM argument, not SMU readback");
+SYSCTL_INT(_debug, OID_AUTO, xy47_dptc, CTLFLAG_RD | CTLFLAG_LOCKED, &xyDptc, 0, "Firmware DPTC availability");
 static int xyRead(struct sysctl_oid *, void *, int, struct sysctl_req *);
 SYSCTL_PROC(_debug, OID_AUTO, xy24_kb, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xyRead, "I", "P916F firmware keyboard level 0/1/2, -1 unknown");
+SYSCTL_PROC(_debug, OID_AUTO, xy41_time, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, xyTime, 0, statSysctl, "A", "P916F residency in microseconds");
 SYSCTL_PROC(_debug, OID_AUTO, xy24_usb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, xyUsb, 0, statSysctl, "A", "XHC0/1/3/4 and NHI0/1 PMCSR before bridge suspend");
 SYSCTL_PROC(_debug, OID_AUTO, phxs0ix_pci_d0, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             gLastPciD0, 0, statSysctl, "A", "PCI devices in D0 at onSleep()");
@@ -1505,14 +1564,14 @@ static struct sysctl_oid *const kOids[] = {
     &sysctl__debug_phxs0ix_s0i3_last_us, &sysctl__debug_phxs0ix_s0i3_last_ms, &sysctl__debug_phxs0ix_s0i3_total_us, &sysctl__debug_phxs0ix_fch_s0i3_us,
     &sysctl__debug_phxs0ix_swdrips_last_us, &sysctl__debug_phxs0ix_hpet_fixes, &sysctl__debug_phxs0ix_d3hot_count,
     &sysctl__debug_phxs0ix_vga_restored, &sysctl__debug_phxs0ix_rtc_blocked,
-    &sysctl__debug_xy24_pep,
+    &sysctl__debug_xy32_ax210, &sysctl__debug_xy32_pep_stage, &sysctl__debug_xy24_pep,
     &sysctl__debug_xy24_entered,
     &sysctl__debug_xy24_exited,
     &sysctl__debug_xy24_kb_boot,
     &sysctl__debug_xy24_kb_sleep,
     &sysctl__debug_xy24_kb_wake,
-    &sysctl__debug_xy24_kb,
-    &sysctl__debug_xy24_usb,
+    &sysctl__debug_xy24_kb, &sysctl__debug_xy47_ftvl, &sysctl__debug_xy47_lamp, &sysctl__debug_xy47_key, &sysctl__debug_xy47_thmm, &sysctl__debug_xy47_target, &sysctl__debug_xy47_dptc,
+    &sysctl__debug_xy41_time, &sysctl__debug_xy41_pad, &sysctl__debug_xy24_usb,
     &sysctl__debug_phxs0ix_stat, &sysctl__debug_phxs0ix_blockers, &sysctl__debug_phxs0ix_pci_d0,
     &sysctl__debug_phxs0ix_raw_metrics, &sysctl__debug_phxs0ix_pmc_live, &sysctl__debug_phxs0ix_pcie_aspm,
     &sysctl__debug_phxs0ix_acpi_rc, &sysctl__debug_phxs0ix_ps3_pulse,
@@ -1552,6 +1611,10 @@ public:
     IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
                                   void *param1, void *param2, void *param3, void *param4) override;
     int xyLevel();
+    int fwLevel();
+    int keyLight(int off);
+    int thermal(int mode);
+    int xyAx(int set);
     void formatPcieAspm(char *out, size_t cap);
     void runPs3Pulse(uint32_t mask);
     void formatRsmuStat(char *out, size_t cap);
@@ -1926,13 +1989,19 @@ static int xyField(IOACPIPlatformDevice *ec,const char *name,unsigned limit) {
 static bool xyDsm(IOACPIPlatformDevice *ec,unsigned fn) {
     const UInt8 uuid[]={0x56,0x0d,0xe0,0x11,0x64,0xce,0xce,0x47,0x83,0x7b,0x1f,0x89,0x8f,0x9a,0xa4,0x61};
     OSObject *args[]={OSData::withBytes(uuid,16),OSNumber::withNumber(0ull,32),
-                      OSNumber::withNumber(static_cast<unsigned long long>(fn),32),OSArray::withCapacity(1)};
+                      OSNumber::withNumber(static_cast<unsigned long long>(fn),32),OSNumber::withNumber(0ull,32)}; // SSDT16 never reads Arg3. Avoid unsupported empty package.
     OSObject *out=nullptr;
-    bool ok=args[0] && args[1] && args[2] && args[3] &&
-        ec->evaluateObject("\\_SB.PEP._DSM",&out,args,4)==kIOReturnSuccess;
+    const IOReturn rc=args[0] && args[1] && args[2] && args[3] ?
+        ec->evaluateObject("\\_SB.PEP._DSM",&out,args,4) : kIOReturnNoMemory;
+    bool ok=rc==kIOReturnSuccess;
+    if(!fn) xyDsmRc=static_cast<int>(rc);
+    else if(fn==7) xyRc7=static_cast<int>(rc);
+    else if(fn==8) xyRc8=static_cast<int>(rc);
     if (!fn) {
         OSData *mask=OSDynamicCast(OSData,out);
         const UInt8 *p=mask && mask->getLength()==2 ? static_cast<const UInt8 *>(mask->getBytesNoCopy()) : nullptr;
+        xyMaskLength=mask?static_cast<int>(mask->getLength()):-1;
+        xyMask=p?(p[0]|(p[1]<<8)):-1;
         ok=ok && p && p[0]==0xf9 && p[1]==1;
     } else {
         OSNumber *status=OSDynamicCast(OSNumber,out);
@@ -1941,6 +2010,77 @@ static bool xyDsm(IOACPIPlatformDevice *ec,unsigned fn) {
     OSSafeReleaseNULL(out);
     for (auto &arg:args) { OSSafeReleaseNULL(arg); }
     return ok;
+}
+#include "ax210.inc"
+// P916F EC0.THMM owns ALIB 0x0c and the three DPTC limits.
+// 0 releases override to the current Fn+X profile. Never change EC fan mode.
+
+int PhxS0ix::thermal(int mode){
+    if(!ecDev || inDeepIdle || sawDeepIdleSleep || gQuiesced) return EBUSY;
+    int fw=xyField(ecDev,"FTVL",3), ac=xyField(ecDev,"ACIN",1);
+    xyDptc=xyField(ecDev,"\\DPTC",1);
+    if(xyDptc!=1 || fw<1 || ac<0 || ac!=gClpcAc) return EAGAIN;
+    int target=mode?mode:fw;
+    if(fw==3) target=3;
+    if(target==2 && (!ac || fw!=2)) target=1;
+    OSObject *arg=OSNumber::withNumber((unsigned long long)target,32);
+    if(!arg) return ENOMEM;
+    IOReturn rc=ecDev->evaluateObject("THMM",nullptr,&arg,1);
+    arg->release();
+    if(rc!=kIOReturnSuccess) return EIO;
+    xyRequested=mode;xyApplied=target;return 0;
+}
+namespace {
+static int xyThermal(struct sysctl_oid *oid,void *,int,struct sysctl_req *req){
+    int v=xyRequested; int rc=sysctl_handle_int(oid,&v,0,req);
+    if(rc || !req->newptr) return rc;
+    if(v<0 || v>2 || !gSelf) return EINVAL;
+    return gSelf->thermal(v);
+}
+}
+
+// HPT DSDT EC0.ERAM ByteAcc KBBL. Never access KBST or the Wujie EC map.
+static int xySaved=-1;
+int PhxS0ix::keyLight(int off){
+    if(!ecDev || inDeepIdle || gQuiesced || !gSt.ecReady) return EBUSY;
+    if((off && xySaved>=0) || (!off && xySaved<0)) return 0;
+    int level=xyField(ecDev,"KBBL",2);
+    if(level<0) return EIO;
+    if(!off && level!=0){xySaved=-1;return 0;}
+    if(off && level==0)return 0;
+    auto md=IOMemoryDescriptor::withPhysicalAddress(0xfeec2333ULL,1,kIODirectionInOut);
+    if(!md)return ENOMEM;
+    auto map=md->map(kIOMapInhibitCache); md->release();
+    if(!map)return ENOMEM;
+    auto reg=reinterpret_cast<volatile UInt8 *>(map->getVirtualAddress());
+    int rc=EIO;
+    if(reg && *reg==level && xyField(ecDev,"KBBL",2)==level && *reg==level){
+        int target=off?0:xySaved;
+        if(off)xySaved=level;
+        *reg=(UInt8)target; OSSynchronizeIO();
+        if(*reg==target && xyField(ecDev,"KBBL",2)==target){
+            if(!off)xySaved=-1;
+            rc=0;
+        }
+    }
+    map->release();return rc;
+}
+namespace {
+static int xyLamp(struct sysctl_oid *oid,void *,int,struct sysctl_req *req){
+    int v=xySaved;int rc=sysctl_handle_int(oid,&v,0,req);
+    if(rc || !req->newptr)return rc;
+    if(!gSelf || (v!=0 && v!=1))return EINVAL;
+    return gSelf->keyLight(v);
+}
+}
+
+int PhxS0ix::fwLevel(){
+    return (inDeepIdle || sawDeepIdleSleep || gQuiesced)?-1:xyField(ecDev,"FTVL",3);
+}
+namespace {
+static int xyFw(struct sysctl_oid *,void *,int,struct sysctl_req *req){
+    int v=gSelf?gSelf->fwLevel():-1;return SYSCTL_OUT(req,&v,sizeof(v));
+}
 }
 int PhxS0ix::xyLevel() {
     if (inDeepIdle || sawDeepIdleSleep || gQuiesced) return -1;
@@ -2101,12 +2241,21 @@ IOReturn PhxS0ix::setPowerState(unsigned long ordinal, IOService *whichDevice) {
             }
             xyKBefore=xyField(ecDev,"KBBL",2);
             xyEnter=xyExit=-1;
-            if (!xyArmed && xyPep==1 && !gLps0 && !gEcMods && xyKBefore>=0 && ecDev->validateObject("_Q11")==kIOReturnSuccess &&
-                xyField(ecDev,"MSFL",1)==0 && xyDsm(ecDev,0)) {
+            // KBBL and the key event _Q11 do not participate in Modern Standby.
+            // EC identity and GPE are already verified in probeAcpiEc().
+            xyRc7=xyRc8=xyIn=xyOut=xyLevelIn=-1;
+            xyMaskLength=xyMask=xyDsmRc=-1;
+            xyStep=0;
+            if (ecDev && gOsHint==1 && !xyArmed && xyPep==1 && !gLps0 && !gEcMods &&
+                (xyStep=1,xyField(ecDev,"MSFL",1)==0) && (xyStep=2,xyDsm(ecDev,0))) {
+                xyStep=3;
                 xyArmed=true;
                 bool ok=xyDsm(ecDev,7);
-                xyEnter=ok && xyField(ecDev,"MSFL",1)==1;
-                if (!xyEnter) xyPep=0;
+                xyIn=xyField(ecDev,"MSFL",1);
+                xyEnter=ok && xyIn==1;
+                if(xyIn==1) xyLevelIn=xyField(ecDev,"KBBL",2);
+                if(xyIn==0) xyArmed=false;
+                if (!xyEnter) xyPep=0; else xyStep=4;
             }
             if (ecDev && gLps0 != 0 && ecDev->validateObject("ECS3") == kIOReturnSuccess) {
                 OSNumber *arg = OSNumber::withNumber(5ull, 32);
@@ -2135,9 +2284,10 @@ IOReturn PhxS0ix::setPowerState(unsigned long ordinal, IOService *whichDevice) {
         }
         if (ecDev && xyArmed) {
             bool ok=xyDsm(ecDev,8);
-            xyExit=ok && xyField(ecDev,"MSFL",1)==0;
+            xyOut=xyField(ecDev,"MSFL",1);
+            xyExit=ok && xyOut==0;
             xyArmed=false;
-            if (!xyExit) xyPep=0;
+            if (!xyExit) xyPep=0; else if(xyEnter) xyStep=5;
         }
         if (wasDeepIdle) xyKAfter=xyField(ecDev,"KBBL",2);
         if (ecDev && ecS0i3Entered) {
@@ -2276,7 +2426,7 @@ void PhxS0ix::probePci() {
             reqNsr = true;
         } else if (isBridge && bus == 0 && dev == 8 && fn == 1) {
             d3Bit = 0x20u;
-        } else if ((!isBridge && vid == 0x8086u && did == 0x2725u && dev == 0 && fn == 0) || (isBridge && vid == 0x1022u && did == 0x14eeu && bus == 0 && dev == 2 && fn == 2)) {
+        } else if ((!isBridge && vid == 0x8086u && did == 0x2725u && bus == 1 && dev == 0 && fn == 0) || (isBridge && vid == 0x1022u && did == 0x14eeu && bus == 0 && dev == 2 && fn == 2)) {
             d3Bit = 0x40u;
         }
 
@@ -2622,7 +2772,7 @@ void PhxS0ix::aspmSleep() {
     for (int wantBridge = 0; wantBridge <= 1; wantBridge++) {
         for (uint32_t i = 0; i < pciCount; i++) {
             PciSlot &sl = pciList[i];
-            if (!sl.l1ssCap || !sl.pcieCap || sl.isBridge != (wantBridge != 0))
+            if (sl.d3Bit!=0x40 || !sl.l1ssCap || !sl.pcieCap || sl.isBridge != (wantBridge != 0))
                 continue;
             const uint16_t lnk = sl.dev->configRead16(static_cast<IOByteCount>(sl.pcieCap + 0x10));
             const uint32_t c1  = sl.dev->configRead32(static_cast<IOByteCount>(sl.l1ssCap + 8));
@@ -2704,11 +2854,10 @@ void PhxS0ix::runPs3Pulse(uint32_t mask) {
     const uint32_t devMask = mask & 0xFFu;
     const bool hold     = (mask & 0x100u) != 0;
     const bool ps0Only  = (mask & 0x200u) != 0;
-    const bool doAspmOn = (mask & 0x400u) != 0;
+
     const bool doAspmOf = (mask & 0x800u) != 0;
 
-    if (doAspmOn)
-        aspmSleep();
+
     if (devMask) {
         if (ps0Only)
             evalAcpiPs3(devMask, false);
@@ -3462,6 +3611,10 @@ void PhxS0ix::pmcReadMetrics() {
     for (size_t i = 0; i < sizeof(m) / 4; i++)
         dst[i] = src[i];
 
+    snprintf(xyTime,sizeof(xyTime),"cycle=%d table=%u hint=%u sw=%llu smu=%llu fch=%llu",
+        gSt.sleepCount,static_cast<unsigned>(m.table_version),static_cast<unsigned>(m.hint_count),
+        (unsigned long long)m.timein_swdrips_lastcapture,(unsigned long long)m.timein_s0i3_lastcapture,
+        (unsigned long long)gSt.fchS0i3Us64);
     gSt.s0i3Status    = static_cast<int>(m.s0i3_last_entry_status);
     gSt.s0i3HintCount = static_cast<int>(m.hint_count);
     gSt.s0i3LastUs    = static_cast<int>(m.timein_s0i3_lastcapture);
@@ -3543,6 +3696,7 @@ void PhxS0ix::onSleep() {
     }
 
     gSt.sleepCount++;
+    snprintf(xyTime,sizeof(xyTime),"cycle=%d unavailable",gSt.sleepCount);
     gSt.apLoops = 0;
     // Reset wake phase bits (2..7) in CMOS 0x75 on every Deep Idle sleep so prev_pmrd is never stale.
     const uint8_t keepWillSleep = static_cast<uint8_t>(__atomic_load_n(&gPmrdMask, __ATOMIC_ACQUIRE) & 0x01u);
@@ -3654,7 +3808,8 @@ void PhxS0ix::onWake() {
         int rc = pmcSendCmd(0u, nullptr, kSmuMsgOsHint, false);
         if (rc != 0)
             gSt.pmcOsHintErr = rc;
-        (void)pmcSendCmd(0u, nullptr, kSmuMsgLogDump, false);
+        const int dumpRc=pmcSendCmd(0u, nullptr, kSmuMsgLogDump, false);
+        gSt.fchS0i3Us64=0;
         IODelay(2500);
         if (fchReg) {
             const uint64_t entry = (static_cast<uint64_t>(fchReg[0x34 / 4]) << 32) | fchReg[0x30 / 4];
@@ -3663,7 +3818,7 @@ void PhxS0ix::onWake() {
             gSt.fchS0i3Us64 = us64;
             gSt.fchS0i3Us   = static_cast<int>(us64);
         }
-        pmcReadMetrics();
+        if (!dumpRc && !rc) pmcReadMetrics();
         osHintSent = false;
     }
     pciWake();
@@ -3848,6 +4003,7 @@ static int ps3PulseSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct 
     int err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr)
         return err;
+    if (val & 0xc00) return EINVAL; // use xy32_ax210
     if (gSelf && val != 0)
         gSelf->runPs3Pulse(static_cast<uint32_t>(val));
     return 0;
@@ -3915,10 +4071,10 @@ static int ioapicWakeSysctl(struct sysctl_oid *, void *, int, struct sysctl_req 
     const uint32_t gpeSts = pioInl(kPortGpe0Sts), gpeEn = pioInl(kPortGpe0En);
     const uint8_t  ecSts  = pioInb(0x66u);
     int w = snprintf(buf, sizeof(buf),
-                     "irq7_q=0x%08x_%08x irq9_q=0x%08x_%08x pm1_sts=0x%04x pm1_en=0x%04x gpe0_sts=0x%08x gpe0_en=0x%08x ec66=0x%02x | q: irq7=0x%08x irq9=0x%08x ec66=0x%02x drained=%u(0x%02x)",
+                     "irq7_q=0x%08x_%08x irq9_q=0x%08x_%08x pm1_sts=0x%04x pm1_en=0x%04x gpe0_sts=0x%08x gpe0_en=0x%08x ec66=0x%02x | q: irq7=0x%08x irq9=0x%08x ec66=0x%02x drained=%u(0x%02x) irq1_q=%08x pad=%d rapid=%u pin8=%08x/%08x/%08x/%08x dsm0=%08x len=%d mask=%x dsm7=%08x dsm8=%08x msin=%d msout=%d kbin=%d",
                      gIrq7Quiesce, gIrq7HiQuiesce, gIrq9Quiesce, gIrq9HiQuiesce,
                      pm1Sts, pm1En, gpeSts, gpeEn, ecSts,
-                     gIrq7Quiesce, gIrq9Quiesce, gEcStsQuiesce, gEcDrainedCnt, gEcLastCode);
+                     gIrq7Quiesce, gIrq9Quiesce, gEcStsQuiesce, gEcDrainedCnt, gEcLastCode, xyIrq1,xyDecision,xyRapid,xyBefore,xyArmed8,xyAfter,xyRestored,xyDsmRc,xyMaskLength,xyMask,xyRc7,xyRc8,xyIn,xyOut,xyLevelIn);
     const size_t len = (w > 0 && static_cast<size_t>(w) < sizeof(buf)) ? static_cast<size_t>(w) : strlen(buf);
     return SYSCTL_OUT(req, buf, len + 1);
 }

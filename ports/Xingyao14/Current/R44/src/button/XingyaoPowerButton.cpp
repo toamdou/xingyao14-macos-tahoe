@@ -1,3 +1,4 @@
+#include <IOKit/IOUserClient.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
@@ -14,6 +15,7 @@ class XingyaoPowerButton final : public IOService {
     uint64_t blockedUntil {0};
     uint64_t debounce {0};
     uint64_t wakeGrace {0};
+    unsigned policy {0};
     bool armed {false};
     bool registered {false};
     static bool boardMatches(IOService *provider);
@@ -23,6 +25,27 @@ class XingyaoPowerButton final : public IOService {
 public:
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
+    IOReturn setProperties(OSObject *obj) override {
+        if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator)!=kIOReturnSuccess)
+            return kIOReturnNotPrivileged;
+        auto dict=OSDynamicCast(OSDictionary,obj);
+        if (!dict || dict->getCount()!=1 || !lock || isInactive()) return kIOReturnBadArgument;
+        auto num=OSDynamicCast(OSNumber,dict->getObject("XYActions"));
+        if (!num || num->unsigned64BitValue()>13 || (num->unsigned32BitValue()&6)==6) return kIOReturnBadArgument;
+        auto pm=getPMRootDomain(); if (!pm) return kIOReturnNotReady;
+        const unsigned next=num->unsigned32BitValue();
+        const unsigned old=__atomic_load_n(&policy,__ATOMIC_ACQUIRE);
+        if ((next^old)&6) {
+            if (pm->getProperty("AppleClamshellState")!=kOSBooleanFalse) return kIOReturnBusy;
+            if ((next^old)&4) {
+                auto rc=pm->receivePowerNotification((next&4)?kIOPMDisableClamshell:kIOPMEnableClamshell);
+                if(rc!=kIOReturnSuccess)return rc;
+            }
+        }
+        __atomic_store_n(&policy,next,__ATOMIC_RELEASE);
+        setProperty("XYActions",next,32);
+        return kIOReturnSuccess;
+    }
     void free() override;
     IOReturn setPowerState(unsigned long state, IOService *) override;
 };
@@ -94,7 +117,16 @@ void XingyaoPowerButton::handlePress(thread_call_param_t owner, thread_call_para
         display->activityTickle(0, 0);
         IOLog("XYButton: display activity state=%u dark=%d blank=%d\n", state, dark, blank);
     } else if (action == XYPress::Sleep) {
-        root->receivePowerNotification(kIOPMSleepNow);
+        if (__atomic_load_n(&self->policy,__ATOMIC_ACQUIRE)&1) {
+            auto props=OSDictionary::withCapacity(1);
+            if(props){
+                if(props->setObject("IORequestIdle",kOSBooleanTrue)) {
+                    auto rc=display->setProperties(props);
+                    self->setProperty("XYIdleResult",static_cast<unsigned>(rc),32);
+                }
+                props->release();
+            }
+        } else root->receivePowerNotification(kIOPMSleepNow);
     }
     display->release();
 }
@@ -150,6 +182,7 @@ bool XingyaoPowerButton::start(IOService *provider) {
     provider->joinPMtree(this);
     registerPowerDriver(this, states, ARRAY_SIZE(states));
     setPowerState(1, this);
+    setProperty("XYActions",static_cast<unsigned long long>(0),32);
     registerService();
     return true;
 }
@@ -192,7 +225,7 @@ void XingyaoPowerButton::free() {
 extern "C" {
 kern_return_t _start(kmod_info_t *, void *) { return KERN_SUCCESS; }
 kern_return_t _stop(kmod_info_t *, void *) { return KERN_FAILURE; }
-KMOD_EXPLICIT_DECL(local.xingyao.PowerButton, "1.0.1", _start, _stop)
+KMOD_EXPLICIT_DECL(local.xingyao.PowerButton, "1.0.2", _start, _stop)
 __private_extern__ kmod_start_func_t *_realmain = _start;
 __private_extern__ kmod_stop_func_t *_antimain = _stop;
 __private_extern__ int _kext_apple_cc = __APPLE_CC__;

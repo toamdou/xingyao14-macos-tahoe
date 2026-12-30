@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13
 # hdmimode.py <edid.bin> <outdir> [WxH[@Hz]]: pick the monitor's mode from its EDID and write the register plans for it
 # (signal.txt, signal_pre.txt, signal_link.txt, plane.txt, audio.txt; dmubboot run) plus mode.txt, the arguments for
 # `fb1cfg online <edid> mode ...`, and (for HDMI) pclk_mhz.txt / scdc.txt.

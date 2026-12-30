@@ -24,7 +24,7 @@ BUILD=$(fb_number phx-build)
 if (( BUILD == 85 )); then
     (( FB_SIZE == 0x80000000 && FB_APER == 0x10000000 )) || exit 1
     [[ $(fb_number phx-topology-cu) == 12 && $(fb_number phx-topology-rb) == 4 ]] || exit 1
-    kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*C23E3623-64D4-355A-9F49-501E7452E314' >/dev/null || exit 1
+    kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*C6D95BFA-799D-39DD-B3D9-8390B7E27F2E' >/dev/null || exit 1
 elif (( BUILD == 82 )); then
     (( FB_SIZE == 0x80000000 && FB_APER == 0x10000000 )) || exit 1
     kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*A5CDB962-' >/dev/null || exit 1

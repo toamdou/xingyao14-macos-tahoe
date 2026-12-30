@@ -10,13 +10,50 @@
     "WiFi"
   ],
   "files": {
-    "App/Applications/XingyaoControlCenter.app/Contents/Info.plist": "934a7a7cc22da309477b4cd1d4238d4dfac459737b06b5a8c488b95520a0baf9",
-    "App/Applications/XingyaoControlCenter.app/Contents/MacOS/XingyaoControlCenter": "df0404ee498f5a083e9b4d29cf0cf73d129862139cdf55408066c8543af53058",
+    "App/Applications/XingyaoControlCenter.app/Contents/Info.plist": "8f4df7ae7937161be31265d6190cfab8b968f0de2e258d257052621ba09407da",
+    "App/Applications/XingyaoControlCenter.app/Contents/MacOS/XingyaoControlCenter": "67bb3322b6065c4f82e2fdc39f1896a77c42604efcec392da1f36ad432a1d439",
     "App/Applications/XingyaoControlCenter.app/Contents/Resources/AppIcon.icns": "979c8c25f46f8788008339a2e13298080bd36a6a467ba9488979cbddd61060ad",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/NOTICE.txt": "47edb4afeeda845c6b853a8255242196ac856f1e62ef888d14035913ef406958",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13": "e980a76cc6ff378df352d8911870f8f143a7e09f3a2217f9f70de1d8b9d08de3",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/LICENSE.txt": "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_bisect.cpython-313-darwin.so": "0d8ceb591c650d94750434d1bc39cd8e14c0a232d0f7b879814a43ef8b298a84",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_blake2.cpython-313-darwin.so": "58a6b8ac89c4b5bbd2421c2170188b0312eb3a9593159b04bbc93936a106880a",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_bz2.cpython-313-darwin.so": "44cfc49327c709cd91d13d9239bf97cbf1dbeb1aba230b4ccdcd776c11d5f930",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_contextvars.cpython-313-darwin.so": "e019c8453e8a36877c662b91977bf6273b4f7943e04ec27224d642b794e8d964",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_csv.cpython-313-darwin.so": "d4fd4ffe1b88e3c2dbe5425885cde971ba145ce686dbf8def364c7413ed24efe",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_datetime.cpython-313-darwin.so": "324134920a75e9bcb2c1063d9cb0a9e4a90169d7743be0db0427fa697c0c57a5",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_decimal.cpython-313-darwin.so": "5bf6ea131b3516791b1f99f8e67ebbeebd6c193b16e4433b3017362f59c60125",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_elementtree.cpython-313-darwin.so": "4176cc3632b7499dec0d4c5b29534ca46aff29216b5b5368c4273cdad8627330",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_heapq.cpython-313-darwin.so": "53c2416f031f6ed90ea820e432e1f0b13f097306daee37b55568db8cef6cfa45",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_json.cpython-313-darwin.so": "4fc8d2a31157aa4c1f6878180366916f8c017f06ccbc4efab7b13425b4dd7e97",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_lzma.cpython-313-darwin.so": "ebb6d6351e922542a9d589e0b57cca8e83d71804526c24afc3f241de975771ee",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_md5.cpython-313-darwin.so": "b6710a8ecbadc8e533555d8a3ac4d094811ba8d98dc3a6918ac5c6867ad0db3e",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_multibytecodec.cpython-313-darwin.so": "8b926446fcc580754e3a3f5628aabd25dbfd722e919feca7b47cf5403c49c56b",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_opcode.cpython-313-darwin.so": "32d6f39b8738c68473127cb81d091930da1c6a1682a84927093fd31727cff0ca",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_pickle.cpython-313-darwin.so": "a48c57a1884818bdf73cfedf8bd84ec2a5b88a06469b920b5262f32b9205a8cb",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_posixsubprocess.cpython-313-darwin.so": "37d18aea3743532dde5294f8113b018125f34ef5b9ae7bd6183c044d883486ad",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_random.cpython-313-darwin.so": "27cbda1a3934c53c3f05fd4997eaa2946a068fd714fa583a42644add20592ad8",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_sha1.cpython-313-darwin.so": "38018f22bf194ae6bddf7902f2901a4d28280ebe050aedf8cef6267ffa3235b8",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_sha2.cpython-313-darwin.so": "b75721f9cafb37bb8c80ddbeb1711b5599e5d4f61504381a9bcedf593b28fd33",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_sha3.cpython-313-darwin.so": "68215c785b5203d61904352b91410159f7b2d0178772a490d24ac363f0e02a2d",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_struct.cpython-313-darwin.so": "60ac6188a4b9f14829d65139adde4d285283ee4fb3d6c500578f461d917061e9",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/_uuid.cpython-313-darwin.so": "4e7b04af2361788d843ce5ef452eaa1a30ca07b7378f8193b0561ea600f4d563",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/array.cpython-313-darwin.so": "e6dfa18887f3f58a0cf62319f3d4e6f2dead18da71f367a0d549889d03b786d7",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/binascii.cpython-313-darwin.so": "ec3b87a5851638bff129f06c7ffdb98197e72a59a47c25609dc935060368c78a",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/fcntl.cpython-313-darwin.so": "3b83c91d65ec723ce08f43ea23ceb6edeaa12b51caf17706021d8122b83e59d3",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/grp.cpython-313-darwin.so": "410a29735be6e2d296269f72c02ff4c13c9961d9f33075f5be7871e26b6b5d10",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/math.cpython-313-darwin.so": "ee04a15a51d45e3a78200f1f3cb31c81517455c4a8f55ba5cb9202b404c8f9ef",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/pyexpat.cpython-313-darwin.so": "c10994f98b72c7c974e5f46be5fb74548727ef0785afeaf88401dd32b19c06ea",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/resource.cpython-313-darwin.so": "460ca0e52786236c82752ac9787c133a4b57d65885bb18d84e8b857a0486f2c0",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/select.cpython-313-darwin.so": "8278f7c37e268879465158e8c7f95b72d1ef0d6c7e82d3b346f1b3b1d16c0f36",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/termios.cpython-313-darwin.so": "df8b47d17de3255bdda6e95980d4ebc53a48000417a506b3b6e14bb82dc57652",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/unicodedata.cpython-313-darwin.so": "333e15f5e3d71c1fe12657b7c14ff7769f3bc0edd22a9b066217b930eb86050a",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python3.13/lib-dynload/zlib.cpython-313-darwin.so": "869e7b9a10dbc8ec4bf73638111d706b41db4c99ebf754f337aa3ee8aeeb2836",
+    "App/Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/lib/python313.zip": "4f315ce3563fb152b5710cbb756b28241b140f60e87d74e97c8bb556f5a8df22",
     "App/Applications/XingyaoControlCenter.app/Contents/Resources/SDC4203-EDID.icc": "44a9bcd068518cc81db4c1e1f3f5a38f5cecb347efbe3a6ea1fe5b8ec2bf96c2",
-    "App/Applications/XingyaoControlCenter.app/Contents/_CodeSignature/CodeResources": "ada300d1d243cd3181acefd43b74f4d7b80910940d2470e5c87096e3379d8b6c",
+    "App/Applications/XingyaoControlCenter.app/Contents/_CodeSignature/CodeResources": "b87aadcd3a2c39cef6817ba9b7ebd6f73fca6dc6455e8dcfd81acd44fcbf5d19",
     "Audio/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver/Contents/Info.plist": "0a73d8583bf9ac958d69addaceb04d5090fa1d9759b908bcbe535195a8558511",
-    "Audio/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver/Contents/MacOS/XingyaoAudio": "1445b7027fea62673caca84d18e11587eff46e3a1294129016bffab7da1f1a5b",
+    "Audio/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver/Contents/MacOS/XingyaoAudio": "71f9c9a613a6fa341c878b865954743d5f52126dc80ce5d6e1d52f6ba5f6932d",
     "Audio/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "Audio/Users/Shared/gpu/ctl/xy-fir.bin": "9240ff22c6b1a8b2bc971df49798a4010837f87ad2e4363832ded71678c21c2d",
     "Battery/Kexts/XYIntelBattery.kext/Contents/Info.plist": "fe79be5500d27adc5500012b30f3819359eb3e17089e8e3553452fbb5a4d0162",
@@ -64,7 +101,7 @@
     "EFI/EFI/OC/Kexts/NativeTouchID.kext/Contents/Info.plist": "86b37dafd08a9457062263e8a1454143947d9dd32a7b0036332981c0ade43310",
     "EFI/EFI/OC/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID": "d8a38f5edd26b6172f794a3b2876d7c582756fcb7e8753e65090e057bff7704c",
     "EFI/EFI/OC/Kexts/OpenUSB4.kext/Contents/Info.plist": "744dea898b0ba033ba81a4fc8f9f5b31eeaf349e090a002c04d50b67a59ed2ba",
-    "EFI/EFI/OC/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "95cb5a94d41c8387631698863544ea829dcaa27cede955290b43510e871645ea",
+    "EFI/EFI/OC/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "2ff22e0b951208f39cfdff6a8656e6bbe8f54b0971d0975e1a661a01e38d7678",
     "EFI/EFI/OC/Kexts/OpenUSB4.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "EFI/EFI/OC/Kexts/RestrictEvents.kext/Contents/Info.plist": "b54d03226e167056264f627e5fc58452ebfa1549f21356eec48e1516ed808484",
     "EFI/EFI/OC/Kexts/RestrictEvents.kext/Contents/MacOS/RestrictEvents": "8a244c696234c4ae1dec7c318664c57b685f9d2501e8bb6649ec805b21e9fa3a",
@@ -97,7 +134,7 @@
     "EFI/EFI/OC/Kexts/XY74BT.kext/Contents/Info.plist": "ded391f335318afe043c26551f8273c5bfef20226ebc750291f356d483f86f2c",
     "EFI/EFI/OC/Kexts/XY74BT.kext/Contents/MacOS/BTLEAdvFixup": "a0a3a495699a504fc020c64b1bcd7bb64bdb18a8f0261021d22ed26034b4dc2e",
     "EFI/EFI/OC/Kexts/XY74Bringup.kext/Contents/Info.plist": "05d17cf6d755730497021298d4f57153066d4d64228fdcf28e358b61a82375a5",
-    "EFI/EFI/OC/Kexts/XY74Bringup.kext/Contents/MacOS/PhxBringup": "ac442a3cc9fd983e6a08b75a7cc9a204638ece8a47dedec12db35298a9cd4f76",
+    "EFI/EFI/OC/Kexts/XY74Bringup.kext/Contents/MacOS/PhxBringup": "eb17d314bd0e88dba6efba779c143575f3c1259298b0603cbd3c3d0719a9c57c",
     "EFI/EFI/OC/Kexts/XY74Bringup.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "EFI/EFI/OC/Kexts/XY74CPPC.kext/Contents/Info.plist": "40f5a51f88d07d4beedc5b0e4818897155fb48bc9586c0183b34c9ed7f9a2849",
     "EFI/EFI/OC/Kexts/XY74CPPC.kext/Contents/MacOS/PhxCPPC": "98bf5e6af4f5b2ab5e39be0c7dd5ed0692c1d9634119a11ae2e5b1fc381ac233",
@@ -113,11 +150,11 @@
     "EFI/EFI/OC/Kexts/XY74I2C.kext/Contents/PlugIns/VoodooInput.kext/Contents/Info.plist": "4b613689d908142e19554ffd6a1524dc029ba4e0f3cc2b6a0e03d9d82777264d",
     "EFI/EFI/OC/Kexts/XY74I2C.kext/Contents/PlugIns/VoodooInput.kext/Contents/MacOS/VoodooInput": "fbf4a9d8b872233ca6c221f9297ec4ca30eeaca2fa37ea76bb7e2f61fe49bf79",
     "EFI/EFI/OC/Kexts/XY74I2C.kext/Contents/PlugIns/VoodooInput.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
-    "EFI/EFI/OC/Kexts/XY74Idle.kext/Contents/Info.plist": "0ace785f1605e0f12a5866d508677b2b42b3fe6c32f8f3fc7f2dc19765f68bbd",
-    "EFI/EFI/OC/Kexts/XY74Idle.kext/Contents/MacOS/PhxS0ix": "951255deb9a67948d8ec1cc9f33498ad8cc878ad71b1d0c4589ab24ff2d15d12",
+    "EFI/EFI/OC/Kexts/XY74Idle.kext/Contents/Info.plist": "2626a0d6f6e2b33fb96c817358bf5bf391951d1e5bc2d810c9d7a6c7cdaa0863",
+    "EFI/EFI/OC/Kexts/XY74Idle.kext/Contents/MacOS/PhxS0ix": "2f11ed0af35f91f237d7e51bd2428722d3eecaccb90e843e8173441e5e0f3ddc",
     "EFI/EFI/OC/Kexts/XY74Idle.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
-    "EFI/EFI/OC/Kexts/XY74Panel.kext/Contents/Info.plist": "5bd9365f522f5bcc9e55fd1240f0bcd8214667ca722ebad1fa42d97640bec341",
-    "EFI/EFI/OC/Kexts/XY74Panel.kext/Contents/MacOS/XingyaoPanelBridge": "000c52fd7bb02a91950a800e19f5601a30abd17176058c1aebe5ef01566f8055",
+    "EFI/EFI/OC/Kexts/XY74Panel.kext/Contents/Info.plist": "981aa7262b349b11440c1cdd5e2b6ad654e949cebfbc13bb9c177bdf7394cf1a",
+    "EFI/EFI/OC/Kexts/XY74Panel.kext/Contents/MacOS/XingyaoPanelBridge": "c1302ba73bac17549a57511c1545caf387e16304f1ff545348bfe343ec6820e4",
     "EFI/EFI/OC/Kexts/XY74Panel.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "EFI/EFI/OC/Kexts/XY74SDC4203.kext/Contents/Info.plist": "90e059504ca84e51d353d75fb95df83a9d6af2d98c7cce0e56e590c3b5cd1717",
     "EFI/EFI/OC/Kexts/XY74WiFi.kext/Contents/Info.plist": "85a0cbfdad25a34e44d133961d0367e6450367544aea2476bcaaf529b4e8705e",
@@ -130,8 +167,8 @@
     "EFI/EFI/OC/Kexts/XYIntelBattery.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "EFI/EFI/OC/Kexts/XingyaoI2CRecovery.kext/Contents/Info.plist": "b75750a0230754c6d7ec13eba5308f7e8882242e879440c8c07918423253424d",
     "EFI/EFI/OC/Kexts/XingyaoI2CRecovery.kext/Contents/MacOS/XingyaoI2CRecovery": "ce2e7fb442fc1a71237df0caccffd835d7281c5609402413d2c04becaeae186e",
-    "EFI/EFI/OC/Kexts/XingyaoPowerButton.kext/Contents/Info.plist": "683c86d1d55a577d410eaff1bbed666ead7b8e0d5e4e5250e43d3008e7ea18a5",
-    "EFI/EFI/OC/Kexts/XingyaoPowerButton.kext/Contents/MacOS/XingyaoPowerButton": "5d7a7508c8c6a0317fca96bae9de80431dfaf6dc212a5bd2b54ed8cb740f4521",
+    "EFI/EFI/OC/Kexts/XingyaoPowerButton.kext/Contents/Info.plist": "b5b53dbb83553db323277dec6449fdc768ca56c1cc13a55d783e6f77f2c8a5e7",
+    "EFI/EFI/OC/Kexts/XingyaoPowerButton.kext/Contents/MacOS/XingyaoPowerButton": "0df6e6dbc2110bd5b9a76d6259385a373ce4beb368e17aba9d4edd3db52c03dc",
     "EFI/EFI/OC/Kexts/XingyaoPowerButton.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "EFI/EFI/OC/OpenCore.efi": "5af6acdaabdf02f8727fd3ee2aac3ae8388f4059ce939970e167a503d12aa82a",
     "EFI/EFI/OC/Resources/Font/Font_1x.bin": "5c25792248d6d2d6e538ab795d05cdc96cb871ca28fe38fa040ff98fec624e95",
@@ -218,7 +255,7 @@
     "GPU/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle/Contents/Info.plist": "5c4f08041069fa95df8d1647d5af633a2f6cae78d4d31e60eb5582b6479ef281",
     "GPU/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle/Contents/MacOS/PhxAV1VideoEncoder": "90905956cc2864b3134f4be305fa21b8b7c462d81d0d2623bd599da98b09eda6",
     "GPU/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
-    "GPU/Users/Shared/gpu/bringup5.sh": "65202db5c55f07248c25aa80205ffe4315a7fd83dc0c13c2bb40ebeaa3933400",
+    "GPU/Users/Shared/gpu/bringup5.sh": "b3a8814095cd1254116fa5684e3fe611932288c8b8d02bd98cef845917aad67a",
     "GPU/Users/Shared/gpu/ctl/awdl": "6d1dbb9c582de44ad1dbc0d24eca4d831d8172bef0593680ecd24f6d0ce9def5",
     "GPU/Users/Shared/gpu/ctl/choose-cpu": "6d1dbb9c582de44ad1dbc0d24eca4d831d8172bef0593680ecd24f6d0ce9def5",
     "GPU/Users/Shared/gpu/ctl/clpc": "6d1dbb9c582de44ad1dbc0d24eca4d831d8172bef0593680ecd24f6d0ce9def5",
@@ -255,12 +292,12 @@
     "GPU/Users/Shared/gpu/hdmi/ddcbb": "a83b4fc006ff65ed62bc378bd80f12cd8f020015a520e2dad17ec8c84797a877",
     "GPU/Users/Shared/gpu/hdmi/dmubboot": "b633a5225ae336453ff8196191377ecb2a2ee8b3366a83aca249b43270431424",
     "GPU/Users/Shared/gpu/hdmi/dp-off.sh": "dcef71adea5d975da9f80b433e5964b5c7f8d52ecb8806853a96a1ed6283f490",
-    "GPU/Users/Shared/gpu/hdmi/dp-on.sh": "d679e3773ac3ef92b93199e96c17a7ce12df26ced63a348b9fb4489b20cb113a",
+    "GPU/Users/Shared/gpu/hdmi/dp-on.sh": "599be27329962b7bcc30586a477eb6da79c3c00e7af59c5fe49e69a60b00a9d1",
     "GPU/Users/Shared/gpu/hdmi/fb1cfg": "1137c4cad6db1e10c0dc3a7d188e58d68df32379f972e05adf02a1c146d3dbac",
     "GPU/Users/Shared/gpu/hdmi/hdmi-off.sh": "1255245cb41bc88940b66d7ffef10b1b596f9a2d182ee8f4da6647ef0837610f",
     "GPU/Users/Shared/gpu/hdmi/hdmi-on.sh": "0277f0915e8de49f37c30a7bdfaf58ff4f24883cd6655287bb85fc75d1580624",
-    "GPU/Users/Shared/gpu/hdmi/hdmid.sh": "7f1cbee04093f7c91771dc39d09a1e8ac10ae6ecb533e23c6a57ca4f8660095b",
-    "GPU/Users/Shared/gpu/hdmi/hdmimode.py": "ec98ec15113ec6e9b60c086eb321a8a2e2c31a531ea3a46f437a342777d27096",
+    "GPU/Users/Shared/gpu/hdmi/hdmid.sh": "4050133d5a6a3e89ad8a1cd99ceee57b22d8dbd6d99da8749a480f3a5cbaaec1",
+    "GPU/Users/Shared/gpu/hdmi/hdmimode.py": "86ad8e0076de90554de405a4ae21d81a428111cb508232b948b8c4312cd5b6b7",
     "GPU/Users/Shared/gpu/hdmi/plan_audio.txt": "ecd8ed0863b41c035b19ade8757a13b495223abaa15ba5596a80c0ab69623e51",
     "GPU/Users/Shared/gpu/hdmi/plan_dp2_off1.txt": "fe3537ae0e28c19f37597cddfcc4b5c092705c2f486e770b5bd9d1824de97701",
     "GPU/Users/Shared/gpu/hdmi/plan_dp2_off2.txt": "7599809f680d082a863ef6aebf22dc7763bd0b65180fe58ea0d449a3e072ddc0",
@@ -290,14 +327,14 @@
     "GPU/Users/Shared/gpu/kinst.sh": "74e976fa884c12fde238467748bf639a71f92ae51cd0ea9deb168d393f91d4ae",
     "GPU/Users/Shared/gpu/phx-native-windowserver": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "GPU/Users/Shared/gpu/phxboot.sh": "84fac9ae4466e18cd9f23031fbff1fe1d3ffed5c8aa46caf2fc4b4d3fb156a1c",
-    "GPU/Users/Shared/gpu/phxcppcd.sh": "60545a0972cc6667dfe0368823fce193540f34207ff4f81bd7a50024e1d77134",
+    "GPU/Users/Shared/gpu/phxcppcd.sh": "11de628cd57a747942c9b4716b4e734e3122359a5b2f0729d3738c15a764da74",
     "GPU/Users/Shared/gpu/phxctl/mesboot": "c06fdab07cbb7435ea9993ebe39f0b3d101df5ce2a57906e61f4fd4cfea1ecd8",
     "GPU/Users/Shared/gpu/phxctl/phx_av1": "b57770245fe329919a9d5ff5e131d331ba36705fd91a002b96652b880b2a03d2",
     "GPU/Users/Shared/gpu/phxctl/phxctl": "fd4e653e376f346736abd730c5aa679c3c71e16202471613e833a05d4b1d00be",
     "GPU/Users/Shared/gpu/pmwatch.sh": "f32ce6bb2a407f8204f66d698c618e5909a6d2ad24a0d2cbd38d675ad7877c3d",
-    "GPU/Users/Shared/gpu/r18-power.sh": "c0d2186761c55bf1ddaa00fa5ac5b37418f3045677100015cfd581fb9bb472cb",
+    "GPU/Users/Shared/gpu/r18-power.sh": "641f34fce368ebcafcfc261b910c0c57a231f54eaa6f93bb0de4af560001065f",
     "GPU/Users/Shared/gpu/r20-policy.py": "f19e036845ad948bdad7832f8ff0707ae137d681fe012c004304d371e95525ba",
-    "GPU/Users/Shared/gpu/vcnup/recover_vcn.sh": "ceb23e8f2f7684bcb8fa97c85153eb0a87f4a9a8ee31dfc2938318e5601f0c6f",
+    "GPU/Users/Shared/gpu/vcnup/recover_vcn.sh": "98c125eb4d7fdbabc4fb79ec5409e7a27877c1485f581f7f0ab78628b0f80146",
     "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_area.bin": "297ded5471b062d3a0567804d439349799c5e3101a56f605eb15898e03eca1a0",
     "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_layout.sh": "7c778ed89d5328ccacc3d825f2fc2b8446ea566d4f3b17cc89566acc757057e2",
     "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_ram.bin": "31bb9af93472b80c2fcce803206f55bf9bbd178b04684dbb74fdfa30876ebb5f",
@@ -311,8 +348,8 @@
     "GPU/Users/Shared/gpu/xy-media.sh": "0b75f9d889b68409f79056374dcaa5947fb085307ec681f7aaa717032e8084a1",
     "GPU/Users/Shared/gpu/xy-spin.sh": "841d7ca8578819a12ef7cedbe60d4f8fa8bb167150b33f77c15c099b76cbefa9",
     "GPU/Users/Shared/gpu/xy-wifi-wake": "1319716f8507e3d94c208dc267cb2f7f2cb38f55c8f7940ada298525911ab222",
-    "GPU/Users/Shared/gpu/xyctl": "5bedb38c6e3dc5eae0d8e2ae080abf6bd336abc9fed17da0b565b65567bba0fd",
-    "GPU/Users/Shared/gpu/xywake": "3af65e8e25d6e316c058f0eb596d861661f23d1747e586739068f46f64df9dc4",
+    "GPU/Users/Shared/gpu/xyctl": "8c90e293e23a4179fb49418b5431a630834a9c452626c90ae11eb7f0a31610e5",
+    "GPU/Users/Shared/gpu/xywake": "9ff19d24c1586a8ecc0ed2d5c9dd40ad207901c502a9e7e0acf427e669816a5c",
     "GPU/Users/Shared/gpu/zcperm-disable": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "GPU/Users/Shared/gpu/zcperm.sh": "546880677e344246cd97be4e9340da3b89f3a62ccd8d27b477127abb67130744",
     "GPU/Users/Shared/gpu/zerocopy-off": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -323,18 +360,637 @@
     "Touch/usr/local/bin/ntidctl": "4758b0d7ae5c12d5fa26eac478fd964be3e81e10785285245a697c7023bb138d",
     "Touch/usr/local/libexec/ntidd": "df21beaa498b6b2134f739a8cbc350aa69e83da8d2935860e8ffee7853c69476",
     "USB4/Kexts/OpenUSB4.kext/Contents/Info.plist": "744dea898b0ba033ba81a4fc8f9f5b31eeaf349e090a002c04d50b67a59ed2ba",
-    "USB4/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "95cb5a94d41c8387631698863544ea829dcaa27cede955290b43510e871645ea",
+    "USB4/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "2ff22e0b951208f39cfdff6a8656e6bbe8f54b0971d0975e1a661a01e38d7678",
     "USB4/Kexts/OpenUSB4.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "USB4/entry.plist": "e437c37643548da94a45ca461134e0becca92a35e395254a5a6de523df1d816d"
   },
-  "opencore": [
-    "5af6acdaabdf02f8727fd3ee2aac3ae8388f4059ce939970e167a503d12aa82a",
-    "9ef21f9d846a992c030fa5858736a6d9efa70a3b4ad88b8d747338bb457b14d4"
+  "kind": "All",
+  "operations": [
+    {
+      "dest": "/Applications/XingyaoControlCenter.app",
+      "mode": "copy",
+      "source": "App/Applications/XingyaoControlCenter.app"
+    },
+    {
+      "dest": "/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver",
+      "mode": "copy",
+      "source": "Audio/Library/Audio/Plug-Ins/HAL/XingyaoAudio.driver"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/xy-fir.bin",
+      "mode": "copy",
+      "source": "Audio/Users/Shared/gpu/ctl/xy-fir.bin"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.xingyao.battery.plist",
+      "mode": "copy",
+      "source": "Battery/Library/LaunchDaemons/local.xingyao.battery.plist"
+    },
+    {
+      "dest": "/Library/PrivilegedHelperTools/local.xingyao.battery",
+      "mode": "copy",
+      "source": "Battery/Library/PrivilegedHelperTools/local.xingyao.battery"
+    },
+    {
+      "dest": "/Library/Extensions/PhxAccel.kext",
+      "mode": "copy",
+      "source": "GPU/Library/Extensions/PhxAccel.kext"
+    },
+    {
+      "dest": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/AMDRadeonVADriver2.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/GPUBundles/AMDRadeonVADriver2.bundle"
+    },
+    {
+      "dest": "/Library/GPUBundles/AMDRadeonVADriver2.bundle",
+      "mode": "link",
+      "source": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/AMDRadeonVADriver2.bundle"
+    },
+    {
+      "dest": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/NVMTLDriver.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/GPUBundles/NVMTLDriver.bundle"
+    },
+    {
+      "dest": "/Library/GPUBundles/NVMTLDriver.bundle",
+      "mode": "link",
+      "source": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/Native/NVMTLDriver.bundle"
+    },
+    {
+      "dest": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/PhxVADriver.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/GPUBundles/PhxVADriver.bundle"
+    },
+    {
+      "dest": "/Library/GPUBundles/PhxVADriver.bundle",
+      "mode": "link",
+      "source": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/PhxVADriver.bundle"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.hdmid.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.hdmid.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.phxboot.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.phxboot.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.phxcppcd.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.phxcppcd.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.vcnboot.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.vcnboot.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.xingyao.r18power.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.xingyao.r18power.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.xingyao.xywake.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.xingyao.xywake.plist"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/local.xingyao.zcperm.plist",
+      "mode": "copy",
+      "source": "GPU/Library/LaunchDaemons/local.xingyao.zcperm.plist"
+    },
+    {
+      "dest": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/VideoPlugIns/PhxAV1VideoDecoder.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/Video/Plug-Ins/PhxAV1VideoDecoder.bundle"
+    },
+    {
+      "dest": "/Library/Video/Plug-Ins/PhxAV1VideoDecoder.bundle",
+      "mode": "link",
+      "source": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/VideoPlugIns/PhxAV1VideoDecoder.bundle"
+    },
+    {
+      "dest": "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/PhxGPU/VideoPlugIns/PhxAV1VideoEncoder.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle"
+    },
+    {
+      "dest": "/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle",
+      "mode": "copy",
+      "source": "GPU/Library/Video/Plug-Ins/PhxAV1VideoEncoder.bundle"
+    },
+    {
+      "dest": "/Users/Shared/gpu/bringup5.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/bringup5.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/awdl",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/awdl"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/choose-cpu",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/choose-cpu"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/clpc",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/clpc"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/cppc-mode",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/cppc-mode"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/drr",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/drr"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/gfxoff",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/gfxoff"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/gpu-cap",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/gpu-cap"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/idle-cstate",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/idle-cstate"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/irq-fence",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/irq-fence"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/r20-sleep",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/r20-sleep"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/surf-sync",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/surf-sync"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/vcn",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/vcn"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/xy101-profile",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/xy101-profile"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/xy101-wifi",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/xy101-wifi"
+    },
+    {
+      "dest": "/Users/Shared/gpu/ctl/zerocopy",
+      "mode": "default",
+      "source": "GPU/Users/Shared/gpu/ctl/zerocopy"
+    },
+    {
+      "dest": "/Users/Shared/gpu/cycles.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/cycles.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/full.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/full.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/dcn_3_1_4_dmcub.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/dcn_3_1_4_dmcub.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_imu.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_imu.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_me.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_me.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_mec.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_mec.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_mes.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_mes.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_mes1.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_mes1.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_mes_2.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_mes_2.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_pfp.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_pfp.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/gc_11_0_1_rlc.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/gc_11_0_1_rlc.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/psp_13_0_11_ta.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/psp_13_0_11_ta.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/psp_13_0_11_toc.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/psp_13_0_11_toc.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/psp_13_0_4_ta.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/psp_13_0_4_ta.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/psp_13_0_4_toc.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/psp_13_0_4_toc.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/sdma_6_0_1.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/sdma_6_0_1.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/fw/vcn_4_0_2.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/fw/vcn_4_0_2.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/dcn_3_1_4_dmcub.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/dcn_3_1_4_dmcub.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/ddcbb",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/ddcbb"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/dmubboot",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/dmubboot"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/dp-off.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/dp-off.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/dp-on.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/dp-on.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/fb1cfg",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/fb1cfg"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/hdmi-off.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/hdmi-off.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/hdmi-on.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/hdmi-on.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/hdmid.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/hdmid.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/hdmimode.py",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/hdmimode.py"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_audio.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_audio.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp2_off1.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp2_off1.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp2_off2.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp2_off2.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp2_plane.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp2_plane.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp2_post.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp2_post.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp2_pre.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp2_pre.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp3_off1.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp3_off1.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp3_off2.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp3_off2.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp3_plane.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp3_plane.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp3_post.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp3_post.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp3_pre.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp3_pre.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp_off1.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp_off1.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp_off2.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp_off2.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp_plane.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp_plane.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp_post.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp_post.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_dp_pre.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_dp_pre.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_fmt8.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_fmt8.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_fmt8_2.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_fmt8_2.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_fmt8_3.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_fmt8_3.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_init_off.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_init_off.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_off.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_off.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_plane.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_plane.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_plane6.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_plane6.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/plan_signal.txt",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/plan_signal.txt"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/streams.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/streams.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/hdmi/xy-hdmi-idle",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/hdmi/xy-hdmi-idle"
+    },
+    {
+      "dest": "/Users/Shared/gpu/kinst.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/kinst.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phx-native-windowserver",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phx-native-windowserver"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phxboot.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phxboot.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phxcppcd.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phxcppcd.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phxctl/mesboot",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phxctl/mesboot"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phxctl/phx_av1",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phxctl/phx_av1"
+    },
+    {
+      "dest": "/Users/Shared/gpu/phxctl/phxctl",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/phxctl/phxctl"
+    },
+    {
+      "dest": "/Users/Shared/gpu/pmwatch.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/pmwatch.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/r18-power.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/r18-power.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/r20-policy.py",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/r20-policy.py"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/recover_vcn.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/recover_vcn.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcn/vcn0_area.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_area.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcn/vcn0_layout.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_layout.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcn/vcn0_ram.bin",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcn/vcn0_ram.bin"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcn_up.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcn_up.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcnboot.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcnboot.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/vcnup/vcnwake.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/vcnup/vcnwake.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-devices.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-devices.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-display.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-display.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-gamma",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-gamma"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-gating.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-gating.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-media.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-media.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-spin.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-spin.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xy-wifi-wake",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xy-wifi-wake"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xyctl",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xyctl"
+    },
+    {
+      "dest": "/Users/Shared/gpu/xywake",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/xywake"
+    },
+    {
+      "dest": "/Users/Shared/gpu/zcperm-disable",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/zcperm-disable"
+    },
+    {
+      "dest": "/Users/Shared/gpu/zcperm.sh",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/zcperm.sh"
+    },
+    {
+      "dest": "/Users/Shared/gpu/zerocopy-off",
+      "mode": "copy",
+      "source": "GPU/Users/Shared/gpu/zerocopy-off"
+    },
+    {
+      "dest": "/Library/LaunchDaemons/com.lzhoang2801.ntidd.plist",
+      "mode": "copy",
+      "source": "Touch/Library/LaunchDaemons/com.lzhoang2801.ntidd.plist"
+    },
+    {
+      "dest": "/usr/local/bin/ntidctl",
+      "mode": "copy",
+      "source": "Touch/usr/local/bin/ntidctl"
+    },
+    {
+      "dest": "/usr/local/libexec/ntidd",
+      "mode": "copy",
+      "source": "Touch/usr/local/libexec/ntidd"
+    }
   ],
   "release": "1.0",
   "tools": {
-    "Install.command": "dd389ee1f4358de0addfbe8fb6ffb3c4028f893454b70f21e84cabdac189310d",
-    "install.py": "72b7f2c704a1bd2b44870e3b9c22b6c5677f8610e49a5133d6d65fce8800bd76",
+    "Install.command": "a0bbd0118b162ecc720708ae4ca84c4b7080dfd75e760ee361dd1a43bdfa6d23",
+    "XingyaoInstaller": "4a757e603f8fe0095734eee533b8a5c1c97549436bf5f8b62bbbfa95dcff4813",
     "macserial": "43cc5c78d663074de30e306627fa31836db6c92d542c06b33b9e3acdd1106cab",
     "ocvalidate": "c76f907d5caad299889a2314ae68f03cd8538ad53f65a3c2c7c95ae0d0bb0b38"
   }

@@ -749,6 +749,7 @@ private:
     bool isSleeping{false};
     // From system sleep until the queues are adopted again after the wake: submissions wait, the retired sequence is
     // frozen at what the GPU had finished before the power went.
+    bool resumeFailed{false}; // protected by gpuLock
     volatile bool suspended{false};
     volatile bool draining{false};
     uint64_t retiredAtSleep{0};
@@ -1328,6 +1329,7 @@ IOReturn PhxBringup::setPowerState(unsigned long ordinal, IOService *whichDevice
         }
         if (gpuLock && gpuReady()) {
             IOLockLock(gpuLock);
+            resumeFailed = false;
             draining = true;
             const uint64_t targetSeq = __atomic_load_n(&gSeq, __ATOMIC_ACQUIRE);
             IOLockUnlock(gpuLock);
@@ -1412,6 +1414,8 @@ IOReturn PhxBringup::setPowerState(unsigned long ordinal, IOService *whichDevice
         pmPaused = true;          // keep pmTick() paused until setPowerState(1) completes all SMU/DCN/GC wake steps
         pmResync = true;          // the SMU may have lost the driver table address and our limits
         smuUsed = false;          // after true S0i3 (VDD off), SMU_RESP_REG resets to 0; skip stale pre-poll!
+        gPm.wakeFenceOk = 0;
+        gPm.wakeStage = -1;
         uint8_t wf = 0x80u;
         bool mmioOk = false;
         if (pci) {
@@ -1746,7 +1750,9 @@ IOReturn PhxBringup::setPowerState(unsigned long ordinal, IOService *whichDevice
                     wf |= 0x04u;
                 if (fbBase == static_cast<uint32_t>(fbMcBase >> 24))
                     wf |= 0x08u;
-                const bool alive = ((wf & 0x0Cu) == 0x0Cu) && gq[1].ready;
+                // gpuSubmit can route work to either adopted queue. Require actual progress on each.
+                const int required = gq[0].ready ? 3 : 1;
+                const bool alive = ((wf & 0x0Cu) == 0x0Cu) && gq[1].ready && (fenceMask & required) == required;
                 if (alive)
                     wf |= 0x10u;
                 gPm.wakeFlags = static_cast<int>(wf);
@@ -1832,6 +1838,16 @@ IOReturn PhxBringup::setPowerState(unsigned long ordinal, IOService *whichDevice
             (void)ihEnableHwLocked();
             IOLockUnlock(ihLock);
             phxWakeTrace(0xB8u);
+        }
+        // A failed wake, including inaccessible MMIO, cannot release hardware queues.
+        // Return errors to blocked clients until the queues are adopted again.
+        if (gpuLock) {
+            IOLockLock(gpuLock);
+            if (suspended) {
+                resumeFailed = true;
+                IOLockWakeup(gpuLock, &resumeEvent, false);
+            }
+            IOLockUnlock(gpuLock);
         }
         if (pci)
             pci->setProperty("phx-gpu-sleeping", kOSBooleanFalse);
@@ -2503,6 +2519,7 @@ IOReturn PhxBringup::adoptQueue(const uint64_t in[6]) {
     hdpFlush();
     q.ready = true;
     if (qi == 1 && (suspended || draining)) {   // the gfx queue is adopted last: the GPU is whole again
+        resumeFailed = false;
         suspended = false;
         draining = false;
         IOLockWakeup(gpuLock, &resumeEvent, false);
@@ -2855,8 +2872,17 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
     IOLockLock(gpuLock);
     for (;;) {
         if (suspended || draining) {
-            while (suspended || draining)
-                IOLockSleep(gpuLock, &resumeEvent, THREAD_UNINT);
+            // Use a single absolute deadline even across spurious wakeups.
+            uint64_t dl;
+            clock_interval_to_deadline(5000, kMillisecondScale, &dl);
+            while (suspended || draining) {
+                if (resumeFailed || mach_absolute_time() >= dl) {
+                    const IOReturn err = resumeFailed ? kIOReturnNotReady : kIOReturnTimeout;
+                    IOLockUnlock(gpuLock);
+                    return err;
+                }
+                IOLockSleepDeadline(gpuLock, &resumeEvent, *reinterpret_cast<AbsoluteTime *>(&dl), THREAD_UNINT);
+            }
             tStart = mach_absolute_time();
             waitIters = 0;
         }
@@ -4816,8 +4842,8 @@ void PhxBringup::dcnS0i3Wake() {
         (void)vbiosSmuMessage(0x07u, 400u, &resp, &out);   // SetHardMinDcfclkByFreq(400 MHz)
         (void)vbiosSmuMessage(0x08u, 100u, &resp, &out);   // SetMinDeepSleepDcfclk(100 MHz)
         if (dispWasZero)
-            (void)vbiosSmuMessage(0x04u, 600u, &resp, &out); // SetDispclkFreq(600 MHz)
-        (void)vbiosSmuMessage(0x06u, 600u, &resp, &out);   // SetDppclkFreq(600 MHz)
+            (void)vbiosSmuMessage(0x04u, 738u, &resp, &out); // SetDispclkFreq(738 MHz)
+        (void)vbiosSmuMessage(0x06u, 738u, &resp, &out);   // SetDppclkFreq(738 MHz)
     }
     if (app & 0x80u) {
         const uint32_t orgIpReq = rreg(kDcIpReqCntlReg);
@@ -4833,7 +4859,12 @@ void PhxBringup::dcnS0i3Wake() {
         if ((orgIpReq & 1u) == 0)
             wreg(kDcIpReqCntlReg, orgIpReq);
     }
-    const bool dcnCold = (rreg(0x392Du) == 0); // DCHUBBUB_SDPIF_FB_BASE == 0 proves DCN lost VDDCR_SOC in True S0i3
+    // On the HPT, 392d is zero even with a running panel. Preserve a
+    // retained pipe only when VM, DET and both timing totals agree.
+    const bool dcnCold = rreg(0x3935)!=0x8000 || rreg(0x3936)!=0x807f ||
+        rreg(0x3937)!=0x800 || (rreg(0x397b)&0xffff)!=0x303 ||
+        rreg(0x4fea)!=3079 || rreg(0x4fef)!=1919;
+    if (pci) pci->setProperty("XY48Cold",dcnCold);
     if (!dcnCold) {
         if (app & 0x20u) {
             wreg(kOtg0CtrlReg, savedOtg0Cntl);

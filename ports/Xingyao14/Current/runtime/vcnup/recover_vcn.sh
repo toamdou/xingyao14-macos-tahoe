@@ -15,7 +15,7 @@ safe(){
      $(sysctl -n debug.phx_hang_kills) = 0 && $(sysctl -n debug.phx_pm_state) = 1 && $(sysctl -n debug.phx_pm_ms) -gt 0 &&
      $(sysctl -n debug.phxvcn_stat) = 'vcn 1 stuck 1 '* ]] || return 1
   if pgrep -x 'VTDecoderXPCService|VTEncoderXPCService' >/dev/null; then return 1; fi
-  kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*C23E3623-64D4-355A-9F49-501E7452E314' >/dev/null || return 1
+  kmutil showloaded 2>/dev/null | grep -i 'org.drip.PhxBringup .*C6D95BFA-799D-39DD-B3D9-8390B7E27F2E' >/dev/null || return 1
   ioreg -rc PhxBringup -d1 | grep -E '"phx-build" = 85$' >/dev/null
 }
 safe || exit 75

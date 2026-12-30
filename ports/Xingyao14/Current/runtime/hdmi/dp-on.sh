@@ -48,7 +48,7 @@ T=plan_dp; FMT=plan_fmt8.txt
 if [ "$PIPE" = 2 ]; then T=plan_dp2; FMT=plan_fmt8_2.txt
 elif [ "$PIPE" = 3 ]; then T=plan_dp3; FMT=plan_fmt8_3.txt
 fi
-if /usr/bin/python3 ./hdmimode.py $E $PD $WANT --dp $link --pipe $PIPE --dp-port $DP_PORT; then PRE=$PD/dp_pre.txt; POST=$PD/dp_post.txt; PL=$PD/dp_plane.txt
+if /Applications/XingyaoControlCenter.app/Contents/Resources/Runtime/bin/python3.13 ./hdmimode.py $E $PD $WANT --dp $link --pipe $PIPE --dp-port $DP_PORT; then PRE=$PD/dp_pre.txt; POST=$PD/dp_post.txt; PL=$PD/dp_plane.txt
 else echo "DP mode or EDID rejected"; exit 6; fi
 PMHZ=$(tr -dc '0-9' < "$PD/pclk_mhz.txt" 2>/dev/null || echo 0)
 LRATE=$(echo "$link" | awk '{print $2}')
