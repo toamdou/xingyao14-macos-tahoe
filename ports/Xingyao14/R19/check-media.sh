@@ -11,7 +11,7 @@ clang "${flags[@]}" writer.m XYAV1Discovery.o -o "$t/writer"
 clang "${flags[@]}" -Wno-deprecated-declarations movie.m -o "$t/movie"
 clang "${flags[@]}" ../R18/discovery.m XYAV1Discovery.o -o "$t/encode"
 clang "${flags[@]}" ../R18/decode.m XYAV1Discovery.o -o "$t/decode"
-clang "${flags[@]}" -I../R17 ../R18/sample.m -o "$t/makeframes"
+clang "${flags[@]}" -I../R17 ../R18/sample.m XYAV1Discovery.o -o "$t/makeframes"
 cd "$t"
 mkdir frames
 for stage in writer movie encode makeframes decode; do

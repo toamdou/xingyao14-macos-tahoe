@@ -17,3 +17,5 @@
 | README §4 | S0i3、CC6、RTC、睡醒 | 分开记录 PMC 驻留、MSFL、USB/USB4、触控板键盘、AX210 和 VCN。无新睡眠样本，保留 64/3/0 保护 |
 | README 外设、工具 | Wi-Fi、蓝牙、AirDrop、个人热点、音频、输入延迟、诊断与回退 | 实载 ForbiddenItlwm 0.8.0、BTLEAdvFixup 0.9.15、BlueToolFixup 2.7.2、XHCILagFix 0.1.0、OpenUSB4 0.12.0。保留 AX210、ALC256、FT9365；核对开机加速与 90 秒保护、故障记录、熔断、系统信息稳定性。禁止照搬无界声卡及 EC |
 | 后置实物 | HDMI、USB-C DP、多屏 | 留存 EDID、SCDC 和音频离线测试；有设备再做 HPD、链路、音频、扩展镜像、热插拔和睡醒。保持 USB4 数据，其他项目独立验收 |
+
+系统文件切换后、内核仍为 B82 时的复测。Vision --live 三轮通过，OCR 3/3。codecs.py 对 H264、HEVC、AV1 各完成 4K 30 帧硬编硬解，VCN 每阶段增加 32 次提交。R19 的 makeframes 同样链接进程内发现对象后连续五次通过。第三方宿主和重启后组合另验。postboot.py 的 --prepare 仅用于准备下一次用户登录的单次只读实载审计，依赖私有安装目录，当前机器已经准备。
