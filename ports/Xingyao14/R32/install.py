@@ -39,9 +39,24 @@ def preflight(installed=False):
  paths=layout(GPU,P('offline'));check(paths[:-2],installed)
  for dst,src in paths:validate(src)
  print('runtime preflight passed')
+def wifi_variant(raw):
+ obj=plistlib.loads(raw)
+ args=obj['NVRAM']['Add']['7C436110-AB2A-4BBB-A880-FE41995C9F82']
+ flag='-itlawdlnocoexmulti'
+ need(flag not in args['boot-args'].split(),'duplicate channel test')
+ args['boot-args']+=' '+flag
+ return plistlib.dumps(obj,sort_keys=False)
+def verify_config(cfg):
+ digest=sha(cfg)
+ if digest!=u.cfgsha:
+  base=cfg.with_name('config.before-wifi149.plist')
+  need(base.is_file() and not base.is_symlink() and sha(base)==u.cfgsha,'wifi backup mismatch')
+  need(cfg.read_bytes()==wifi_variant(base.read_bytes()),'unexpected config change')
+  print('Verified single AWDL flag against exact R28 backup')
+ return digest
 def apply(oc,gpu,backup,action,tmp):
  cfg=oc/'config.plist';paths=layout(gpu,oc);saved=back/'changes'
- need(sha(cfg)==u.cfgsha,'config');sp.run([old/'ocvalidate',cfg],check=True)
+ expected=verify_config(cfg);sp.run([old/'ocvalidate',cfg],check=True)
  if action=='undo-r32':
   transaction(paths,saved,True);check(paths,False);return
  install=action=='install';need(install or action=='verify',action)
@@ -54,9 +69,9 @@ def apply(oc,gpu,backup,action,tmp):
   with tempfile.NamedTemporaryFile(dir=back,suffix='.tar',delete=False) as f:
    sp.run(['tar','-cf',f.name,'-C',oc.parent.parent,'EFI'],check=True)
    for p in [cfg]+[next((k/'Contents/MacOS').glob('*')) for k,_ in paths[-2:]]:need(sp.check_output(['tar','-xOf',f.name,p.relative_to(oc.parent.parent)])==p.read_bytes(),p)
-  check(paths,False);transaction(paths,saved,False)
+  need(sha(cfg)==expected,'config drift');check(paths,False);transaction(paths,saved,False)
  try:
-  check(paths,True);need(sha(cfg)==u.cfgsha,'config')
+  check(paths,True);need(sha(cfg)==expected,'config drift')
   for i,(dst,src) in enumerate(paths):need(fp(saved/str(i))==before(src),dst)
   print('R32 verified',len(paths))
  except BaseException:
@@ -68,6 +83,17 @@ def test():
   for dst,src in paths:
    dst.parent.mkdir(parents=True,exist_ok=True)
    if before(src):u.base.copy(GPU/'hdmi/dp-on.sh' if src.name=='dp-on.sh' else old/'payload'/src.name,dst)
+  cfg=oc/'config.plist';base=oc/'config.before-wifi149.plist';prior=u.cfgsha
+  base.write_bytes(plistlib.dumps({'NVRAM':{'Add':{'7C436110-AB2A-4BBB-A880-FE41995C9F82':{'boot-args':'xyphx=74 -phxfbon'}}}}))
+  try:
+   u.cfgsha=sha(base);cfg.write_bytes(base.read_bytes());verify_config(cfg)
+   approved=wifi_variant(base.read_bytes());cfg.write_bytes(approved);verify_config(cfg)
+   for changed in (approved.replace(b'-phxfbon',b'-phxfboff'),approved.replace(b'xyphx=74',b'xyphx=73'),approved+b' '):
+    cfg.write_bytes(changed)
+    try:verify_config(cfg)
+    except RuntimeError:continue
+    raise RuntimeError('config drift accepted')
+  finally:u.cfgsha=prior
   original=u.base.replace
   for idx in range(len(paths)):
    def fail(dst,src):

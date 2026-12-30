@@ -30,3 +30,9 @@ python3 -IB R32/install.py test
 ```
 
 `R32/System.command install` 需本机授权。固定 10 项运行文件和两个 EFI 驱动，备份到 `/var/root/Xingyao-R32`。回读使用 `verify`，回退使用 `undo`。撤销 R28 前须先撤销 R32 和 R29。不热替换正在运行的服务或内核。下次自然登录后查看 `R28/tmp/next-boot.log` 和 `R32/audit.py` 的结果。检查旧版零拷贝保护、实际按键、超过两分钟熄屏后的指纹和密码回退、屏幕画面、睡醒后视频及无线。保留远程连接，不自动触发这些事件。
+
+## 12 月 30 日更新
+
+R32 已在 P916F 上完成安装、备份和 12 项回读，等待自然重启。兼容原机单独的同信道实验时，要求 `config.before-wifi149.plist` 精确匹配 R28，重新生成仅多一个 `-itlawdlnocoexmulti` 的预期配置，逐字节核对并通过 `ocvalidate`，不改写配置。新增 IODisplayWrangler 的 `kIOGeneralInterest` 被动通知。系统的 BSD 锁屏通知名称带 `sessionagent`。
+
+R30 服务在旧内核下有一次自然熄屏 756 秒、PS/2 活动、亮屏、指纹命中和系统解锁的连续记录。命中后约 184 毫秒收到系统解锁通知。没有实屏画面证据，未发生系统深睡。该事件不计入 R32 内核验收。
