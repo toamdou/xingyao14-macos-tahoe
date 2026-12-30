@@ -116,7 +116,7 @@ func config(_ kind:String,_ e:URL?,_ temp:URL,_ skip:Set<String>)throws ->[Item]
         let index=rows.firstIndex{$0["BundlePath"] as? String==anchor}.map{$0+1} ?? rows.count
         rows.insert(row,at:kind=="USB4" ? rows.count:index)
         ops.append(Item(dest:"@OC/Kexts/"+name,source:kind+"/Kexts/"+name,mode:"copy"))
-        for arg in ["USB4":["-xyusb4cm","xyusb4p1=5","xyusb4p2=5"],"Battery":["-xychargeprobe","-xychargewrite"]][kind] ?? [] {
+        for arg in ["USB4":["-xyusb4cm","xyusb4p1=5","xyusb4p2=5"]][kind] ?? [] {
             if !flags.contains(where:{$0.split(separator:"=").first==arg.split(separator:"=").first}) {flags.append(arg)}
         }
     }

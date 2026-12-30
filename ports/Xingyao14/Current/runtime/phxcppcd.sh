@@ -455,19 +455,6 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
         if [[ $(readval phxs0ix_clpc) != "$want" ]]; then
             sysctl -w "debug.phxs0ix_clpc=$want" >/dev/null || echo 'CLPC mode change rejected'
         fi
-        if ((woke));then thmm_after=$((now+8));thmm_last=wake;fi
-        if ((healthy && now>=${thmm_after:-0})) && [[ $profile != firmware ]];then
-            target=0
-            if [[ $tier == eco || $xy_profile == cool || $low_power == 1 || $profile == lid ]] || ((tc>=85));then target=1
-            elif [[ $tier =~ ^(auto|sprint)$ && $xy_profile != original ]];then
-                if ((ac==0));then target=1;elif [[ $tier == sprint && $profile == performance ]];then target=2;fi
-            fi
-            [[ ! -e $G/xy47-thermal-off ]] || target=0
-            key=$target:$profile:$ac
-            if [[ ${thmm_last:-} != "$key" && ( $target != 0 || -n ${thmm_last:-} || $ac == 0 || $(readval xy47_thmm) =~ ^[12]$ ) ]];then
-                if sysctl -w "debug.xy47_thmm=$target" >/dev/null 2>&1;then thmm_last=$key;else thmm_after=$((now+60));fi
-            fi
-        fi
         if [[ $(readval phxs0ix_clpc) = 2 ]]; then dynamic=1; last=dynamic; fi
         choose=1
         steering=$(getctl choose-cpu)
@@ -583,4 +570,3 @@ while [[ ! -e "$G/cppc-off" && ! -e "$G/phxboot-off" ]]; do
     # Keep the original cadence while starting and during the optional test.
     if ((elapsed>=120)) && [[ $last_zc = 0 && $xy_profile != original ]]; then pause_tick 8; else pause_tick 5; fi
 done
-
