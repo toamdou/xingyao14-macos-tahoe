@@ -34,10 +34,10 @@ if __name__=='__main__':
     run(py+[src.parent/'R34/live.py'])
     break
  if audit=='R35' and (root/'R36/zcperm.sh').is_file() and (g/'zcperm.sh').read_bytes()==(root/'R36/zcperm.sh').read_bytes():
-  audit='R36'
+  audit='R37' if sp.run(['sysctl','-n','debug.xy36_dpm_reads'],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0 else 'R36'
   sys.path.insert(0,str(src.parent/'R36'))
   import gpu
   before=gpu.sample()
  for cmd in (py+[root/audit/'audit.py'],py+[src/'panel.py'],py+[src/'helpers.py'],py+['regression.py'],['/bin/bash','extra-metal.sh'],['/bin/bash','media.sh'],py+[src/'video.py','--codecs'],py+[src/'vp9.py'],py+[src/'events.py']):run(cmd)
- if audit=='R36':print('GPU result',gpu.report(before,gpu.sample()),flush=True)
+ if audit in ('R36','R37'):print('GPU result',gpu.report(before,gpu.sample()),flush=True)
  print(audit,'postboot regression complete')
