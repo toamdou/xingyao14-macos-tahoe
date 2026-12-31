@@ -1,5 +1,9 @@
 # 星耀 14 · macOS Tahoe 26.x · Radeon 780M
 
+[R72 睡眠驱动与电源脚本](ports/Xingyao14/R72) · [USB4 源码](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255) · [控制中心](https://github.com/toamdou/Xingyao14-ControlCenter)
+
+R72 在 R68 上更新两份驱动，电源脚本绑定本次构建 UUID。尚待重启验收。下方 1.0 离线包保留 R48。
+
 [下载 780M 全组件离线安装 ZIP](https://github.com/toamdou/xingyao14-macos-tahoe/releases/download/1.0/Xingyao14-All-R48-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
 
 **离线安装** · 完整解压 Release 的 Offline ZIP，双击包内 `Install.command`，授权一次即可。无需联网、开发工具或预装 Python。仓库根目录脚本仅接受同目录的离线 ZIP。
